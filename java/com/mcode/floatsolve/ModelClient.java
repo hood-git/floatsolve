@@ -1,0 +1,488 @@
+package com.mcode.floatsolve;
+
+import android.graphics.Bitmap;
+import android.util.Base64;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.UnsupportedEncodingException;
+import java.net.ConnectException;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import javax.net.ssl.SSLException;
+
+public final class ModelClient {
+    private static final int CONNECT_TIMEOUT_MS = 20000;
+    private static final int READ_TIMEOUT_MS = 120000;
+
+    public static final class Turn {
+        public final String role;
+        public final String text;
+        public final boolean withImage;
+
+        public Turn(String role, String text, boolean withImage) {
+            this.role = role;
+            this.text = text;
+            this.withImage = withImage;
+        }
+    }
+
+    public static final class ModelException extends Exception {
+        public ModelException(String message) {
+            super(message);
+        }
+    }
+
+    private ModelClient() {
+    }
+
+    public static String solve(Prefs.ModelConfig cfg, List<Turn> turns, Bitmap image)
+            throws ModelException {
+        if (cfg == null || !cfg.isConfigured()) {
+            throw new ModelException("模型尚未配置完整，请填写 API 地址和模型名称。");
+        }
+        String provider = "anthropic".equals(cfg.provider) ? "anthropic" : "openai";
+        String imageBase64 = null;
+        if (image != null) {
+            imageBase64 = encodeJpeg(image);
+        }
+
+        JSONObject body;
+        String endpoint;
+        try {
+            if ("anthropic".equals(provider)) {
+                endpoint = anthropicEndpoint(cfg.baseUrl);
+                body = buildAnthropicBody(cfg, turns, imageBase64);
+            } else {
+                endpoint = openAiEndpoint(cfg.baseUrl);
+                body = buildOpenAiBody(cfg, turns, imageBase64);
+            }
+        } catch (JSONException e) {
+            throw new ModelException("构造模型请求失败：" + safeMessage(e));
+        }
+
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(endpoint);
+            String protocol = url.getProtocol();
+            if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) {
+                throw new ModelException("API 地址必须以 http:// 或 https:// 开头。");
+            }
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", AppConfig.USER_AGENT);
+
+            String key = cfg.apiKey == null ? "" : cfg.apiKey.trim();
+            if ("anthropic".equals(provider)) {
+                if (!key.isEmpty()) {
+                    conn.setRequestProperty("x-api-key", key);
+                }
+                conn.setRequestProperty("anthropic-version", "2023-06-01");
+            } else if (!key.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+            }
+
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            OutputStream os = conn.getOutputStream();
+            try {
+                os.write(payload);
+                os.flush();
+            } finally {
+                try {
+                    os.close();
+                } catch (IOException ignored) {
+                }
+            }
+
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300)
+                    ? conn.getInputStream() : conn.getErrorStream();
+            String responseBody = readAll(stream);
+            if (code < 200 || code >= 300) {
+                throw new ModelException(httpError(code, extractErrorMessage(responseBody)));
+            }
+
+            String text = "anthropic".equals(provider)
+                    ? parseAnthropicResponse(responseBody)
+                    : parseOpenAiResponse(responseBody);
+            if (text == null || text.trim().isEmpty()) {
+                throw new ModelException("模型返回了空内容，请检查模型是否支持图片输入。");
+            }
+            return text.trim();
+        } catch (ModelException e) {
+            throw e;
+        } catch (SocketTimeoutException e) {
+            throw new ModelException("请求超时，请检查网络或模型服务是否响应过慢。");
+        } catch (UnknownHostException e) {
+            throw new ModelException("无法解析接口域名，请检查 API 地址和网络连接。");
+        } catch (ConnectException e) {
+            throw new ModelException("无法连接模型接口，请检查 API 地址、端口或网络。");
+        } catch (SSLException e) {
+            throw new ModelException("HTTPS 安全连接失败，请检查接口地址或证书配置。");
+        } catch (IOException e) {
+            throw new ModelException("网络请求失败：" + safeMessage(e));
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    public static String testConnection(Prefs.ModelConfig cfg) throws ModelException {
+        Prefs.ModelConfig test = new Prefs.ModelConfig();
+        test.provider = cfg.provider;
+        test.baseUrl = cfg.baseUrl;
+        test.apiKey = cfg.apiKey;
+        test.model = cfg.model;
+        test.maxTokens = 64;
+        test.systemPrompt = "你是一个连接测试助手，请严格按用户要求回复。";
+        java.util.ArrayList<Turn> turns = new java.util.ArrayList<>();
+        turns.add(new Turn("user", "请只回复：连接成功", false));
+        return solve(test, turns, null);
+    }
+
+    private static JSONObject buildOpenAiBody(Prefs.ModelConfig cfg, List<Turn> turns,
+                                              String imageBase64) throws JSONException {
+        JSONObject body = new JSONObject();
+        body.put("model", cfg.model.trim());
+        body.put("temperature", 0.2);
+        body.put("max_tokens", clampTokens(cfg.maxTokens));
+        body.put("stream", false);
+
+        JSONArray messages = new JSONArray();
+        JSONObject system = new JSONObject();
+        system.put("role", "system");
+        system.put("content", cfg.systemPrompt);
+        messages.put(system);
+
+        for (Turn turn : turns) {
+            JSONObject msg = new JSONObject();
+            if ("assistant".equals(turn.role)) {
+                msg.put("role", "assistant");
+                msg.put("content", turn.text);
+            } else {
+                msg.put("role", "user");
+                JSONArray content = new JSONArray();
+                if (turn.withImage && imageBase64 != null) {
+                    JSONObject imageUrl = new JSONObject();
+                    imageUrl.put("url", "data:image/jpeg;base64," + imageBase64);
+                    JSONObject imagePart = new JSONObject();
+                    imagePart.put("type", "image_url");
+                    imagePart.put("image_url", imageUrl);
+                    content.put(imagePart);
+                }
+                JSONObject textPart = new JSONObject();
+                textPart.put("type", "text");
+                textPart.put("text", turn.text);
+                content.put(textPart);
+                msg.put("content", content);
+            }
+            messages.put(msg);
+        }
+        body.put("messages", messages);
+        return body;
+    }
+
+    private static JSONObject buildAnthropicBody(Prefs.ModelConfig cfg, List<Turn> turns,
+                                                 String imageBase64) throws JSONException {
+        JSONObject body = new JSONObject();
+        body.put("model", cfg.model.trim());
+        body.put("max_tokens", clampTokens(cfg.maxTokens));
+        body.put("system", cfg.systemPrompt);
+
+        JSONArray messages = new JSONArray();
+        for (Turn turn : turns) {
+            JSONObject msg = new JSONObject();
+            if ("assistant".equals(turn.role)) {
+                msg.put("role", "assistant");
+                msg.put("content", turn.text);
+            } else {
+                msg.put("role", "user");
+                JSONArray content = new JSONArray();
+                if (turn.withImage && imageBase64 != null) {
+                    JSONObject source = new JSONObject();
+                    source.put("type", "base64");
+                    source.put("media_type", "image/jpeg");
+                    source.put("data", imageBase64);
+                    JSONObject imagePart = new JSONObject();
+                    imagePart.put("type", "image");
+                    imagePart.put("source", source);
+                    content.put(imagePart);
+                }
+                JSONObject textPart = new JSONObject();
+                textPart.put("type", "text");
+                textPart.put("text", turn.text);
+                content.put(textPart);
+                msg.put("content", content);
+            }
+            messages.put(msg);
+        }
+        body.put("messages", messages);
+        return body;
+    }
+
+    private static String parseOpenAiResponse(String responseBody) throws ModelException {
+        try {
+            JSONObject root = new JSONObject(responseBody);
+            JSONArray choices = root.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) {
+                throw new ModelException("模型响应格式异常：缺少 choices。"
+                        + suffix(extractErrorMessage(responseBody)));
+            }
+            JSONObject first = choices.optJSONObject(0);
+            if (first == null) {
+                throw new ModelException("模型响应格式异常：choices 为空。");
+            }
+            JSONObject message = first.optJSONObject("message");
+            if (message == null) {
+                String text = first.optString("text", "");
+                if (!text.isEmpty()) {
+                    return text;
+                }
+                throw new ModelException("模型响应格式异常：缺少 message。");
+            }
+            Object content = message.opt("content");
+            if (content instanceof String) {
+                return (String) content;
+            }
+            if (content instanceof JSONArray) {
+                StringBuilder sb = new StringBuilder();
+                JSONArray parts = (JSONArray) content;
+                for (int i = 0; i < parts.length(); i++) {
+                    Object part = parts.opt(i);
+                    if (part instanceof JSONObject) {
+                        String t = ((JSONObject) part).optString("text", "");
+                        if (!t.isEmpty()) {
+                            if (sb.length() > 0) {
+                                sb.append('\n');
+                            }
+                            sb.append(t);
+                        }
+                    } else if (part instanceof String) {
+                        sb.append((String) part);
+                    }
+                }
+                if (sb.length() > 0) {
+                    return sb.toString();
+                }
+            }
+            String reasoning = message.optString("reasoning_content", "");
+            if (!reasoning.isEmpty()) {
+                return reasoning;
+            }
+            throw new ModelException("模型返回了空内容，请检查模型是否支持图片输入。");
+        } catch (JSONException e) {
+            throw new ModelException("解析模型响应失败：" + safeMessage(e)
+                    + snippetSuffix(responseBody));
+        }
+    }
+
+    private static String parseAnthropicResponse(String responseBody) throws ModelException {
+        try {
+            JSONObject root = new JSONObject(responseBody);
+            JSONArray content = root.optJSONArray("content");
+            if (content == null) {
+                throw new ModelException("模型响应格式异常：缺少 content。");
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < content.length(); i++) {
+                JSONObject block = content.optJSONObject(i);
+                if (block == null) {
+                    continue;
+                }
+                if ("text".equals(block.optString("type"))) {
+                    String t = block.optString("text", "");
+                    if (!t.isEmpty()) {
+                        if (sb.length() > 0) {
+                            sb.append('\n');
+                        }
+                        sb.append(t);
+                    }
+                } else if ("error".equals(block.optString("type"))) {
+                    String msg = block.optString("error", block.optString("message", "模型返回错误"));
+                    throw new ModelException(msg);
+                }
+            }
+            return sb.toString();
+        } catch (JSONException e) {
+            throw new ModelException("解析模型响应失败：" + safeMessage(e)
+                    + snippetSuffix(responseBody));
+        }
+    }
+
+    private static String openAiEndpoint(String base) {
+        String b = trimBase(base);
+        if (b.endsWith("/chat/completions")) {
+            return b;
+        }
+        return b + "/chat/completions";
+    }
+
+    private static String anthropicEndpoint(String base) {
+        String b = trimBase(base);
+        if (b.endsWith("/v1/messages") || b.endsWith("/messages")) {
+            return b;
+        }
+        if (b.endsWith("/v1")) {
+            return b + "/messages";
+        }
+        return b + "/v1/messages";
+    }
+
+    private static String trimBase(String base) {
+        String b = base == null ? "" : base.trim();
+        while (b.endsWith("/")) {
+            b = b.substring(0, b.length() - 1);
+        }
+        return b;
+    }
+
+    public static String encodeJpeg(Bitmap source) throws ModelException {
+        Bitmap prepared = null;
+        try {
+            int w = source.getWidth();
+            int h = source.getHeight();
+            int maxSide = Math.max(w, h);
+            float scale = Math.min(1f, 1600f / (float) Math.max(1, maxSide));
+            prepared = scale < 1f
+                    ? Bitmap.createScaledBitmap(source,
+                    Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true)
+                    : source;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (!prepared.compress(Bitmap.CompressFormat.JPEG, 84, out)) {
+                throw new ModelException("图片压缩失败，请重新截屏。");
+            }
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } finally {
+            if (prepared != null && prepared != source) {
+                prepared.recycle();
+            }
+        }
+    }
+
+    private static int clampTokens(int tokens) {
+        if (tokens < 128) {
+            return 128;
+        }
+        if (tokens > 8192) {
+            return 8192;
+        }
+        return tokens;
+    }
+
+    private static String readAll(InputStream stream) throws IOException {
+        if (stream == null) {
+            return "";
+        }
+        BufferedReader reader = new BufferedReader(
+                new InputStreamReader(stream, StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        char[] buf = new char[8192];
+        int n;
+        try {
+            while ((n = reader.read(buf)) != -1) {
+                sb.append(buf, 0, n);
+            }
+        } finally {
+            try {
+                reader.close();
+            } catch (IOException ignored) {
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String extractErrorMessage(String body) {
+        if (body == null || body.trim().isEmpty()) {
+            return "";
+        }
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONObject error = root.optJSONObject("error");
+            if (error != null) {
+                String message = error.optString("message", "");
+                if (!message.isEmpty()) {
+                    return message;
+                }
+                String code = error.optString("code", "");
+                if (!code.isEmpty()) {
+                    return code;
+                }
+            }
+            String message = root.optString("message", "");
+            if (!message.isEmpty()) {
+                return message;
+            }
+        } catch (JSONException ignored) {
+        }
+        String compact = body.replaceAll("\\s+", " ").trim();
+        if (compact.length() > 240) {
+            compact = compact.substring(0, 240) + "…";
+        }
+        return compact;
+    }
+
+    private static String httpError(int code, String detail) {
+        String prefix;
+        if (code == 400) {
+            prefix = "请求参数有误 (400)";
+        } else if (code == 401) {
+            prefix = "API Key 无效或未授权 (401)";
+        } else if (code == 403) {
+            prefix = "没有权限访问该模型 (403)";
+        } else if (code == 404) {
+            prefix = "接口地址或模型名称有误 (404)";
+        } else if (code == 413) {
+            prefix = "请求内容过大 (413)，请降低截图分辨率或减少上下文";
+        } else if (code == 429) {
+            prefix = "请求过于频繁或额度不足 (429)";
+        } else if (code >= 500) {
+            prefix = "模型服务暂时不可用 (" + code + ")";
+        } else {
+            prefix = "模型接口返回错误 (" + code + ")";
+        }
+        if (detail != null && !detail.isEmpty()) {
+            return prefix + "：" + detail;
+        }
+        return prefix + "。";
+    }
+
+    private static String suffix(String s) {
+        return s == null || s.isEmpty() ? "" : " " + s;
+    }
+
+    private static String snippetSuffix(String body) {
+        if (body == null || body.trim().isEmpty()) {
+            return "";
+        }
+        String compact = body.replaceAll("\\s+", " ").trim();
+        if (compact.length() > 160) {
+            compact = compact.substring(0, 160) + "…";
+        }
+        return "（响应片段：" + compact + "）";
+    }
+
+    private static String safeMessage(Throwable t) {
+        String m = t.getMessage();
+        return m == null || m.isEmpty() ? t.getClass().getSimpleName() : m;
+    }
+}

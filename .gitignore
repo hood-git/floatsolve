@@ -1,0 +1,14 @@
+/build/
+/dist/
+/keystore/
+*.keystore
+*.jks
+*.p12
+*.pem
+*.apk
+*.idsig
+*.local.ps1
+.env*
+local.properties
+.idea/
+*.iml
