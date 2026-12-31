@@ -12,7 +12,6 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -28,7 +27,7 @@ final class ChatView extends LinearLayout {
     private final LinearLayout messages;
     private final EditText input;
     private final ImageView send;
-    private final ProgressBar progress;
+    private ThoughtView progress;
     private AnswerView live;
     private int rendered;
     private boolean following = true;
@@ -92,9 +91,6 @@ final class ChatView extends LinearLayout {
         send.setBackground(Ui.bgOval(0xFF172033, c));
         send.setOnClickListener(v -> submit());
         composer.addView(send, Ui.margins(Ui.lp(dp(42), dp(42)), c, 0, 2, 0, 2));
-        progress = new ProgressBar(c);
-        progress.setContentDescription("正在接收回复");
-        composer.addView(progress, Ui.margins(Ui.lp(dp(24), dp(24)), c, 9, 11, 9, 11));
         addView(composer, Ui.margins(Ui.lp(MP, WC), c, 0, 4, 0, 0));
         session = ChatStore.get(c).open(id);
         session.subscribe(observer);
@@ -152,16 +148,20 @@ final class ChatView extends LinearLayout {
 
     private void render() {
         boolean busy = session.busy || session.loading;
-        send.setVisibility(busy ? GONE : VISIBLE);
-        progress.setVisibility(busy ? VISIBLE : GONE);
+        send.setEnabled(!busy);
+        send.setAlpha(busy ? .35f : 1f);
         while (rendered < session.turns.size()) {
             ChatStore.Exchange turn = session.turns.get(rendered);
             if (live == null) {
                 addQuestion(turn.question);
+                progress = new ThoughtView(getContext());
+                messages.addView(progress, Ui.lp(MP, WC));
                 live = new AnswerView(getContext(), this::scrollIfNeeded);
                 messages.addView(live, Ui.lp(MP, WC));
             }
             boolean partial = session.busy && rendered == session.turns.size() - 1;
+            progress.update(turn.thought, partial && turn.answer.trim().isEmpty());
+            live.setVisibility(turn.answer.isEmpty() ? GONE : VISIBLE);
             live.update(turn.answer, partial);
             if (partial) break;
             if (!turn.answer.isEmpty()) {
@@ -181,6 +181,7 @@ final class ChatView extends LinearLayout {
                     focusInput();
                 });
             }
+            progress = null;
             live = null;
             rendered++;
         }

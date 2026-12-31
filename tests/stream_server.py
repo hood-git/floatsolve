@@ -15,6 +15,7 @@ class Demo(BaseHTTPRequestHandler):
             item["type"] in ("image", "image_url") for m in messages
             if isinstance(m["content"], list) for item in m["content"]
         )
+        assert all("示例进度" not in str(m.get("content")) for m in messages if m["role"] == "assistant")
         print("provider", "anthropic" if anthropic else "openai",
               "stream", body.get("stream"), "image", has_picture, "messages", len(messages),
               "core_prompt", "抓住用户问题的核心，如果是简单问题则进行简要回答，如果问题复杂需要阐述则围绕用户问题的核心进行阐述" in prompt,
@@ -42,6 +43,17 @@ class Demo(BaseHTTPRequestHandler):
         else:
             event({"choices": [{"delta": {"role": "assistant"}}]})
         pieces = ["**答案是 4。**", "\n\n把两个苹果和另外两个苹果放在一起，", "一共有四个苹果。"]
+        if text in ("steps", "diagram"):
+            for phrase in ["示例进度", "，读取图中标注。", "\n\n检查半径的标注", "是否与圆心对齐。",
+                           "\n\n核对面积公式，", "将半径代入并注明单位。"]:
+                if anthropic:
+                    event({"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": phrase}})
+                else:
+                    event({"choices": [{"delta": {"reasoning_content": phrase, "content": None}}]})
+                time.sleep(1.1)
+            pieces = ["半径为 2 厘米，", "面积为 " + r"\(4\pi\)" + " 平方厘米。"]
+        if text == "tags":
+            pieces = ["<thi", "nk>示例进度", "，检查单位。</th", "ink>完成。"]
         if text == "math":
             pieces = [
                 "放大电路的**性能指标**\n\n\\[\nA_v = \\fra",
@@ -56,6 +68,27 @@ class Demo(BaseHTTPRequestHandler):
             pieces = [r"\[\begin{pmatrix}1&2\\3&4\end{pmatrix}\]",
                       r"$$" + " + ".join("x_{" + str(i) + "}" for i in range(30)) + "$$",
                       "\n\n<script>alert(1)</script>\n\n" + r"\(\unknowncommand{a}\)"]
+        if text == "svg":
+            pieces = [
+                "```svg\n<sv",
+                'g xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">\n',
+                '  <text x="100" y="50" text-anchor="middle" dominant-baseline="middle"\n',
+                '        font-size="48" font-family="sans-serif, \'Microsoft YaHei\', \'PingFang SC\'"\n',
+                '        fill="#000">测试</text>\n</svg>\n```'
+            ]
+        if text == "diagram":
+            pieces = [
+                "**圆的面积**\n\n",
+                '<svg viewBox="0 0 340 150"><defs><linearGradient id="g"><stop stop-color="#def"/>',
+                '<stop offset="1" stop-color="#a4c6ff"/></linearGradient></defs>',
+                '<circle cx="170" cy="75" r="70" fill="url(#g)" stroke="#285ff5" stroke-width="2"/>',
+                '<path d="M170 75h70" stroke="#173166" stroke-width="2"/>',
+                '<circle cx="170" cy="75" r="3"/><text x="200" y="64">r</text></svg>',
+                "\n\n半径为 $r$ 时，面积为 \\(S=\\pi r^2\\)。"
+            ]
+        if text == "badsvg":
+            pieces = ['```xml\n<svg viewBox="0 0 40 30"><text>未闭合</svg>\n```\n',
+                      '后续文字应正常显示。']
         for piece in pieces:
             if anthropic:
                 event({"type": "content_block_delta", "delta": {"type": "text_delta", "text": piece}})
@@ -63,7 +96,7 @@ class Demo(BaseHTTPRequestHandler):
                 event({"choices": [{"delta": {"content": piece}}]})
             if text == "cut":
                 return
-            time.sleep(0.7 if text in ("math", "wide") else 2.5)
+            time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags") else 2.5)
         event({"type": "message_stop"} if anthropic else "[DONE]")
 
 

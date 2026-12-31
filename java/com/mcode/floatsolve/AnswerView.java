@@ -20,10 +20,10 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.regex.Pattern;
 
-/** Ordinary messages stay native. Only replies containing TeX need an offline typesetter. */
+/** Ordinary messages stay native. TeX and SVG share the offline renderer. */
 final class AnswerView extends FrameLayout {
-    private static final Pattern MATH = Pattern.compile(
-            "\\\\(?:\\[|\\(|begin\\{)|\\$\\$|\\$[^\\s$\\n][^$\\n]*\\$");
+    private static final Pattern RICH = Pattern.compile(
+            "```(?:svg|SVG)\\s|<svg(?=[\\s/>]|$)|\\\\(?:\\[|\\(|begin\\{)|\\$\\$|\\$[^\\s$\\n][^$\\n]*\\$");
     private static final String ORIGIN = "https://appassets.androidplatform.net/";
     private final TextView plain;
     private WebView browser;
@@ -42,10 +42,11 @@ final class AnswerView extends FrameLayout {
     }
 
     void update(String text, boolean partial) {
+        if (text.equals(source) && streaming == partial) return;
         source = text;
         streaming = partial;
         revision++;
-        if (!failed && browser == null && MATH.matcher(text).find()) {
+        if (!failed && browser == null && RICH.matcher(text).find()) {
             try {
                 startRenderer();
             } catch (RuntimeException | LinkageError e) {

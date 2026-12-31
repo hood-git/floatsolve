@@ -42,6 +42,7 @@ final class ChatStore extends SQLiteOpenHelper {
     static final class Exchange {
         final String question;
         String answer, error;
+        String thought = "";
         Exchange(String question, String answer, String error) {
             this.question = question;
             this.answer = answer;
@@ -57,17 +58,19 @@ final class ChatStore extends SQLiteOpenHelper {
     private final List<Runnable> changes = new ArrayList<>();
 
     private ChatStore(Context app) {
-        super(app, "chats.db", null, 1);
+        super(app, "chats.db", null, 2);
         this.app = app;
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL," +
-                " question TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', error TEXT NOT NULL)");
+                " question TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', error TEXT NOT NULL, thought TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE INDEX topic_turns ON turns(topic, id)");
     }
 
-    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {}
+    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE turns ADD COLUMN thought TEXT NOT NULL DEFAULT ''");
+    }
 
     void observe(Runnable observer) { changes.add(observer); }
     void unobserve(Runnable observer) { changes.remove(observer); }
@@ -146,8 +149,12 @@ final class ChatStore extends SQLiteOpenHelper {
             disk.execute(() -> {
                 List<Exchange> saved = new ArrayList<>();
                 try (Cursor rows = getReadableDatabase().rawQuery(
-                        "SELECT question, answer, error FROM turns WHERE topic=? ORDER BY id", new String[]{id})) {
-                    while (rows.moveToNext()) saved.add(new Exchange(rows.getString(0), rows.getString(1), rows.getString(2)));
+                        "SELECT question, answer, error, thought FROM turns WHERE topic=? ORDER BY id", new String[]{id})) {
+                    while (rows.moveToNext()) {
+                        Exchange item = new Exchange(rows.getString(0), rows.getString(1), rows.getString(2));
+                        item.thought = rows.getString(3);
+                        saved.add(item);
+                    }
                 } catch (RuntimeException e) { storageError(); }
                 main.post(() -> {
                     turns.addAll(saved);
@@ -199,36 +206,42 @@ final class ChatStore extends SQLiteOpenHelper {
         private void request(long row, Exchange turn, List<ModelClient.Turn> context,
                              Bitmap image, Prefs.ModelConfig cfg) {
             StringBuilder partial = new StringBuilder();
+            StringBuilder thoughts = new StringBuilder();
             long[] last = {0};
             try {
-                String answer = ModelClient.solve(cfg, context, image, piece -> {
-                    partial.append(piece);
+                String answer = ModelClient.solve(cfg, context, image, (thought, piece) -> {
+                    StringBuilder target = thought ? thoughts : partial;
+                    target.append(piece);
                     long now = SystemClock.uptimeMillis();
-                    if (now - last[0] < 48 && partial.length() != piece.length()) return;
+                    if (now - last[0] < 48 && target.length() != piece.length()) return;
                     last[0] = now;
                     String snapshot = partial.toString();
+                    String progress = thoughts.toString();
                     main.post(() -> {
+                        turn.thought = progress;
                         turn.answer = snapshot;
                         refresh();
                     });
                 });
-                finish(row, turn, answer, "");
+                finish(row, turn, answer, thoughts.toString(), "");
             } catch (Exception e) {
                 String message = e instanceof ModelClient.ModelException ? e.getMessage() : "请求失败，请检查模型配置";
-                finish(row, turn, partial.toString(), message);
+                finish(row, turn, partial.toString(), thoughts.toString(), message);
             }
         }
 
-        private void finish(long row, Exchange turn, String answer, String error) {
+        private void finish(long row, Exchange turn, String answer, String thought, String error) {
             disk.execute(() -> {
                 try {
                     ContentValues values = new ContentValues();
                     values.put("answer", answer);
+                    values.put("thought", thought);
                     // Do not persist provider error bodies that may contain account details.
                     values.put("error", error.isEmpty() ? "" : "回复未完成");
                     getWritableDatabase().update("turns", values, "id=?", new String[]{Long.toString(row)});
                 } catch (RuntimeException e) { storageError(); }
                 main.post(() -> {
+                    turn.thought = thought;
                     turn.answer = answer;
                     turn.error = error;
                     busy = false;

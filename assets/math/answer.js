@@ -1,9 +1,89 @@
 'use strict';
 
+// Find one complete SVG without letting math, comments or nested <svg> tags split it.
+function svgEnd(text, offset) {
+    const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\/?svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/g;
+    tags.lastIndex = offset;
+    let depth = 0;
+    let match;
+    while ((match = tags.exec(text))) {
+        const tag = match[0];
+        if (tag.startsWith('<!')) continue;
+        if (tag.startsWith('</')) depth--;
+        else if (!tag.endsWith('/>')) depth++;
+        if (depth === 0) return tags.lastIndex;
+    }
+    return -1;
+}
+
+// Only promote self-contained documents, never inline code or a program that embeds SVG.
+function svgFence(language, value, partial) {
+    if (!/^(?:svg|xml|html|image\/svg\+xml)?$/i.test(language)) return null;
+    const body = value.trim().replace(/^<\?xml\s[^?]*\?>\s*/i, '');
+    if (!/^<svg(?=[\s/>]|$)/.test(body)) {
+        if (partial && /^svg$/i.test(language)) return {type: 'pending', value: '正在绘图…'};
+        return null;
+    }
+    const end = svgEnd(body, 0);
+    if (end < 0) return partial ? {type: 'pending', value: '正在绘图…'} : null;
+    if (body.slice(end).trim()) return null;
+    return {type: 'svg', value: body.slice(0, end)};
+}
+
+function svgPreview(value) {
+    const container = document.createElement('div');
+    container.className = 'diagram';
+    function showSource() {
+        const code = document.createElement('pre');
+        code.textContent = value;
+        container.textContent = '';
+        container.appendChild(code);
+    }
+    try {
+        if (value.length > 512 * 1024 || /<!DOCTYPE|<!ENTITY/i.test(value)) throw new Error('Invalid SVG');
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const source = /\sxmlns\s*=/.test(value.split('>')[0])
+            ? value : value.replace(/^<svg/, '<svg xmlns="' + svgNS + '"');
+        const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+        const root = doc.documentElement;
+        if (root.localName !== 'svg' || root.namespaceURI !== svgNS || doc.querySelector('parsererror')) {
+            throw new Error('Invalid SVG');
+        }
+
+        // Use an isolated image document. Never insert model-supplied elements into the page.
+        const nodes = doc.getElementsByTagName('*');
+        if (nodes.length > 6000) throw new Error('Oversize SVG');
+        for (let i = nodes.length - 1; i >= 0; --i) {
+            const node = nodes[i];
+            if (node.namespaceURI !== svgNS ||
+                    /^(script|foreignObject|animate.*|set|discard|iframe|audio|video)$/i.test(node.localName)) {
+                node.remove();
+                continue;
+            }
+            for (const attr of Array.from(node.attributes)) {
+                if (/^on/i.test(attr.localName) ||
+                        (/^(href|src)$/i.test(attr.localName) && !attr.value.trim().startsWith('#'))) {
+                    node.removeAttributeNode(attr);
+                }
+            }
+        }
+        const img = document.createElement('img');
+        const title = root.querySelector('title');
+        img.alt = title && title.textContent.trim() || 'SVG 图像';
+        img.onerror = showSource;
+        img.src = 'data:image/svg+xml;charset=utf-8,' +
+            encodeURIComponent(new XMLSerializer().serializeToString(root));
+        container.appendChild(img);
+    } catch (_) {
+        showSource();
+    }
+    return container;
+}
+
 // Protect math and code before applying Markdown. The message itself is never HTML.
 function tokenize(source, streaming) {
     const parts = [];
-    const start = /```[^\n]*\n|`|\\[\[(]|\$\$?|\\begin\{(align\*?|equation\*?|gather\*?|multline\*?|aligned|cases|[bpvBV]?matrix)\}/g;
+    const start = /<svg(?=[\s/>]|$)|```[^\n]*\n|`|\\[\[(]|\$\$?|\\begin\{(align\*?|equation\*?|gather\*?|multline\*?|aligned|cases|[bpvBV]?matrix)\}/g;
     let last = 0;
     let match;
     function escaped(pos) {
@@ -14,6 +94,18 @@ function tokenize(source, streaming) {
     while ((match = start.exec(source))) {
         if (escaped(match.index)) continue;
         const open = match[0];
+        if (open === '<svg') {
+            const end = svgEnd(source, match.index);
+            if (end < 0 && !streaming) continue;
+            parts.push({type:'text', value:source.slice(last, match.index)});
+            if (end < 0) {
+                parts.push({type:'pending', value:'正在绘图…'});
+                return parts;
+            }
+            parts.push({type:'svg', value:source.slice(match.index, end)});
+            last = start.lastIndex = end;
+            continue;
+        }
         const blockCode = open.startsWith('```');
         const code = blockCode || open === '`';
         const environment = match[1];
@@ -36,7 +128,8 @@ function tokenize(source, streaming) {
         const value = environment ? source.slice(match.index, after) : source.slice(start.lastIndex, until);
         if (open === '$' && (!value || /[\r\n]|\s$/.test(value) || source[after] === '$')) continue;
         parts.push({type:'text', value:source.slice(last, match.index)});
-        parts.push({type:code ? (blockCode ? 'pre' : 'code') : (display ? 'block' : 'inline'), value});
+        const diagram = blockCode ? svgFence(open.slice(3).trim(), value, streaming && close < 0) : null;
+        parts.push(diagram || {type:code ? (blockCode ? 'pre' : 'code') : (display ? 'block' : 'inline'), value});
         last = start.lastIndex = after;
     }
     parts.push({type:'text', value:source.slice(last)});
@@ -77,8 +170,8 @@ function renderAnswer(source, streaming) {
         const part = parts[i];
         if (part.type === 'text') {
             let text = part.value;
-            if (i && parts[i - 1].type === 'block') text = text.replace(/^\s*\n/, '');
-            if (i + 1 < parts.length && parts[i + 1].type === 'block') text = text.replace(/\n\s*$/, '');
+            if (i && ['block', 'svg'].includes(parts[i - 1].type)) text = text.replace(/^\s*\n/, '');
+            if (i + 1 < parts.length && ['block', 'svg'].includes(parts[i + 1].type)) text = text.replace(/\n\s*$/, '');
             addText(text);
             continue;
         }
@@ -93,6 +186,12 @@ function renderAnswer(source, streaming) {
         if (previous && previous.type === part.type && previous.value === part.value) {
             next.push(previous);
             fragment.appendChild(previous.node);
+            continue;
+        }
+        if (part.type === 'svg') {
+            const node = svgPreview(part.value);
+            next.push({type:part.type, value:part.value, node});
+            fragment.appendChild(node);
             continue;
         }
         const holder = document.createElement(display ? 'div' : 'span');
