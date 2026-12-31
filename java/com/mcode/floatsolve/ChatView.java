@@ -29,7 +29,7 @@ final class ChatView extends LinearLayout {
     private final EditText input;
     private final ImageView send;
     private final ProgressBar progress;
-    private TextView live;
+    private AnswerView live;
     private int rendered;
     private boolean following = true;
 
@@ -104,7 +104,13 @@ final class ChatView extends LinearLayout {
         return dp(24) + Math.max(dp(46), input.getMeasuredHeight());
     }
 
-    void dispose() { session.unsubscribe(observer); }
+    void dispose() {
+        session.unsubscribe(observer);
+        for (int i = 0; i < messages.getChildCount(); i++) {
+            View child = messages.getChildAt(i);
+            if (child instanceof AnswerView) ((AnswerView) child).dispose();
+        }
+    }
 
     private int dp(int n) { return Ui.dp(getContext(), n); }
 
@@ -152,13 +158,12 @@ final class ChatView extends LinearLayout {
             ChatStore.Exchange turn = session.turns.get(rendered);
             if (live == null) {
                 addQuestion(turn.question);
-                live = Ui.tv(getContext(), "", 16, 0xFF172033, false);
-                live.setLineSpacing(dp(3), 1.15f);
+                live = new AnswerView(getContext(), this::scrollIfNeeded);
                 messages.addView(live, Ui.lp(MP, WC));
             }
-            live.setText(MarkdownRenderer.render(turn.answer));
-            if (session.busy && rendered == session.turns.size() - 1) break;
-            live.setTextIsSelectable(true);
+            boolean partial = session.busy && rendered == session.turns.size() - 1;
+            live.update(turn.answer, partial);
+            if (partial) break;
             if (!turn.answer.isEmpty()) {
                 TextView copy = link("复制回答");
                 copy.setOnClickListener(v -> {

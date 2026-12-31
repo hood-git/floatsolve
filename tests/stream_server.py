@@ -41,14 +41,29 @@ class Demo(BaseHTTPRequestHandler):
             event({"type": "message_start"})
         else:
             event({"choices": [{"delta": {"role": "assistant"}}]})
-        for piece in ["**答案是 4。**", "\n\n把两个苹果和另外两个苹果放在一起，", "一共有四个苹果。"]:
+        pieces = ["**答案是 4。**", "\n\n把两个苹果和另外两个苹果放在一起，", "一共有四个苹果。"]
+        if text == "math":
+            pieces = [
+                "放大电路的**性能指标**\n\n\\[\nA_v = \\fra",
+                "c{v_o}{v_i}, \\quad R_i = \\frac{v_i}{i_i}, \\quad R_o = \\frac{v_t}{i_t}\n\\]\n\n",
+                "1. **电压增益（放大倍数） \\(A_v = \\frac{v_o}{v_i}\\)**\n\n",
+                "2. 输入电阻 $R_i$ 和输出电阻 $R_o$ 的单位为 $\\Omega$。\n\n",
+                "其他示例\n$$x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}$$\n",
+                "\\[\\int_0^1 x^2\\,dx = \\frac{1}{3}\\]\n",
+                "行内代码 " + chr(96) + "\\(x^2\\)" + chr(96) + " 保留原文。"
+            ]
+        if text == "wide":
+            pieces = [r"\[\begin{pmatrix}1&2\\3&4\end{pmatrix}\]",
+                      r"$$" + " + ".join("x_{" + str(i) + "}" for i in range(30)) + "$$",
+                      "\n\n<script>alert(1)</script>\n\n" + r"\(\unknowncommand{a}\)"]
+        for piece in pieces:
             if anthropic:
                 event({"type": "content_block_delta", "delta": {"type": "text_delta", "text": piece}})
             else:
                 event({"choices": [{"delta": {"content": piece}}]})
             if text == "cut":
                 return
-            time.sleep(2.5)
+            time.sleep(0.7 if text in ("math", "wide") else 2.5)
         event({"type": "message_stop"} if anthropic else "[DONE]")
 
 

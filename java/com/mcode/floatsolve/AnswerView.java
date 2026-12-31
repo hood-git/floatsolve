@@ -1,0 +1,154 @@
+package com.mcode.floatsolve;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.view.View;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.regex.Pattern;
+
+/** Ordinary messages stay native. Only replies containing TeX need an offline typesetter. */
+final class AnswerView extends FrameLayout {
+    private static final Pattern MATH = Pattern.compile(
+            "\\\\(?:\\[|\\(|begin\\{)|\\$\\$|\\$[^\\s$\\n][^$\\n]*\\$");
+    private static final String ORIGIN = "https://appassets.androidplatform.net/";
+    private final TextView plain;
+    private WebView browser;
+    private String source = "";
+    private boolean streaming, ready, failed, scheduled;
+    private int revision;
+
+    AnswerView(Context context, Runnable onResize) {
+        super(context);
+        plain = Ui.tv(context, "", 16, 0xFF172033, false);
+        plain.setLineSpacing(Ui.dp(context, 3), 1.15f);
+        addView(plain, new LayoutParams(-1, -2));
+        addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (b - t != ob - ot) onResize.run();
+        });
+    }
+
+    void update(String text, boolean partial) {
+        source = text;
+        streaming = partial;
+        revision++;
+        if (!failed && browser == null && MATH.matcher(text).find()) {
+            try {
+                startRenderer();
+            } catch (RuntimeException | LinkageError e) {
+                fallback();
+            }
+        }
+        if (browser == null) showPlain();
+        else if (ready && !scheduled) {
+            scheduled = true;
+            postDelayed(this::drawLatest, partial ? 45 : 0);
+        }
+    }
+
+    private void showPlain() {
+        plain.setText(MarkdownRenderer.render(source));
+        plain.setTextIsSelectable(!streaming);
+        plain.setVisibility(VISIBLE);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void startRenderer() {
+        browser = new WebView(getContext());
+        WebSettings settings = browser.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setBlockNetworkLoads(true);
+        settings.setJavaScriptEnabled(true);
+        settings.setTextZoom(Math.round(100 * getResources().getConfiguration().fontScale));
+        browser.setBackgroundColor(Color.TRANSPARENT);
+        browser.setVerticalScrollBarEnabled(false);
+        browser.setHorizontalScrollBarEnabled(false);
+        browser.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        browser.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                return asset(getContext().getAssets(), req.getUrl());
+            }
+
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                return true;
+            }
+
+            @Override public void onReceivedError(WebView view, WebResourceRequest req,
+                                                   android.webkit.WebResourceError error) {
+                if (req.isForMainFrame() && view == browser) post(() -> {
+                    if (view == browser) fallback();
+                });
+            }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (view != browser) return;
+                ready = true;
+                drawLatest();
+            }
+
+            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view == browser) fallback();
+                return true;
+            }
+        });
+        addView(browser, new LayoutParams(-1, -2));
+        browser.loadUrl(ORIGIN + "answer.html");
+    }
+
+    // Never pass a URL to the network, a file provider, or JavaScript supplied by the model.
+    private static WebResourceResponse asset(AssetManager assets, Uri uri) {
+        String path = uri.getPath();
+        if (path != null && path.startsWith("/") && (ORIGIN + path.substring(1)).equals(uri.toString())
+                && path.matches("/(answer\\.html|answer\\.js|katex\\.min\\.(js|css)|fonts/KaTeX_[A-Za-z0-9-]+\\.woff2)")) {
+            String type = path.endsWith(".html") ? "text/html" : path.endsWith(".js") ? "application/javascript"
+                    : path.endsWith(".css") ? "text/css" : "font/woff2";
+            try {
+                return new WebResourceResponse(type, path.endsWith(".woff2") ? null : "UTF-8",
+                        assets.open("math" + path));
+            } catch (IOException ignored) {}
+        }
+        return new WebResourceResponse("text/plain", "UTF-8", null);
+    }
+
+    private void drawLatest() {
+        scheduled = false;
+        if (browser == null) return;
+        int sent = revision;
+        String quoted = JSONObject.quote(source).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+        browser.evaluateJavascript("typeof katex !== 'undefined' && renderAnswer(" + quoted + "," + streaming + ")",
+                result -> {
+                    if (browser == null || sent != revision) return;
+                    if ("true".equals(result)) plain.setVisibility(GONE);
+                    else fallback();
+                });
+    }
+
+    private void fallback() {
+        failed = true;
+        dispose();
+        showPlain();
+    }
+
+    void dispose() {
+        WebView view = browser;
+        browser = null;
+        if (view != null) {
+            removeView(view);
+            view.destroy();
+        }
+    }
+}

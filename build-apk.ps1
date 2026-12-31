@@ -1,6 +1,6 @@
 param(
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$VersionName = "1.2.0",
-    [ValidateRange(1,2100000000)][int]$VersionCode = 3,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$VersionName = "1.2.1",
+    [ValidateRange(1,2100000000)][int]$VersionCode = 4,
     [string]$OutputDir = ""
 )
 
@@ -117,7 +117,7 @@ if (-not (Test-Path $dexFile)) { throw "classes.dex was not produced" }
 Write-Host "[5/6] Packaging and signing..."
 $unalignedApk = Join-Path $buildDir "unaligned.apk"
 Copy-Item $baseApk $unalignedApk
-& $jarTool --update --file $unalignedApk -C $dexDir "classes.dex"
+& $jarTool --update --file $unalignedApk -C $dexDir "classes.dex" -C $scriptDir assets
 Fail-IfLastExit "jar update"
 $alignedApk = Join-Path $buildDir "aligned.apk"
 & $zipalign -f -p 4 $unalignedApk $alignedApk

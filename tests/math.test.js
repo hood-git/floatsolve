@@ -1,0 +1,20 @@
+// Run with node tests/math.test.js. No package installation or API key needed.
+const assert = require('node:assert/strict');
+const {tokenize} = require('../assets/math/answer.js');
+const katex = require('../assets/math/katex.min.js');
+const tex = String.raw;
+const math = (input, partial = false) => tokenize(input, partial).filter(p => p.type !== 'text');
+const gain = tex`A_v = \frac{v_o}{v_i}, \quad R_i = \frac{v_i}{i_i}, \quad R_o = \frac{v_t}{i_t}`;
+assert.deepEqual(math("\\[\n" + gain + "\n\\]"), [{type: 'block', value: '\n' + gain + '\n'}]);
+assert.deepEqual(math("**电压增益 \\(A_v\\)** 和 $R_i$").map(p => p.value), ["A_v", "R_i"]);
+assert.equal(math('$$a^2+b^2=c^2$$')[0].type, 'block');
+assert.equal(math('\\[\\frac{v_o}', true)[0].type, 'pending');
+assert.equal(math('\\[\\frac{v_o}', false).length, 0);
+assert.equal(math('价格 $10 和 $20').length, 0);
+assert.equal(math('价格 \\$10 和 \\$20').length, 0);
+assert.deepEqual(math('\x60$y$\x60\n\x60\x60\x60tex\n\\(x\\)\n\x60\x60\x60').map(p => p.type), ['code','pre']);
+assert.equal(math('\\begin{align}x &= 2\\end{align}')[0].type, 'block');
+const html = katex.renderToString(gain, {displayMode: true, trust: false});
+assert.equal((html.match(/<mfrac>/g) || []).length, 3);
+assert.equal((html.match(/<msub>/g) || []).length, 9);
+console.log('Formula tests passed');
