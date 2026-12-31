@@ -44,6 +44,12 @@ public class MainActivity extends Activity {
     private static final int TAB_INDEX_FLOAT = 0;
     private static final int TAB_INDEX_MODEL = 1;
     private static final int TAB_INDEX_SETTINGS = 2;
+    private static final int TAB_INDEX_CHAT = 3;
+    private FrameLayout host;
+    private LinearLayout history;
+    private ChatView chat;
+    private String chatTitle;
+    private final Runnable refreshHistory = this::loadHistory;
     private static final int MP = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WC = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final String PREF_ASKED_NOTIFICATIONS = "asked_notifications";
@@ -121,7 +127,11 @@ public class MainActivity extends Activity {
             }
         });
 
-        selectTab(currentTab);
+        if (savedInstanceState != null && currentTab == TAB_INDEX_CHAT) {
+            openChat(savedInstanceState.getString("chat_id"), savedInstanceState.getString("chat_title"));
+        } else {
+            selectTab(currentTab);
+        }
         handleTabIntent(getIntent());
 
         mainHandler.postDelayed(() -> {
@@ -160,6 +170,10 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(outState);
         outState.putBoolean("pending_enable", pendingEnable);
         outState.putInt("current_tab", currentTab);
+        if (chat != null) {
+            outState.putString("chat_id", chat.session.id);
+            outState.putString("chat_title", chatTitle);
+        }
     }
 
     @Override
@@ -175,16 +189,20 @@ public class MainActivity extends Activity {
             }
         }
         refreshFloatUi();
+        ChatStore.get(this).observe(refreshHistory);
+        loadHistory();
         updates.resume();
     }
 
     @Override protected void onPause() {
+        ChatStore.get(this).unobserve(refreshHistory);
         updates.pause();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        closeChat();
         updates.close();
         CaptureService.setStateListener(null);
         if (mainHandler != null) {
@@ -258,13 +276,15 @@ public class MainActivity extends Activity {
         bar.addView(navigation);
         title = Ui.tv(this, "", 17, color(R.color.ink), true);
         title.setGravity(Gravity.CENTER);
+        title.setSingleLine();
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         bar.addView(title, Ui.lp(0, WC, 1));
         bar.addView(tool(R.drawable.ic_help, "使用说明", v -> {
             if (currentTab == TAB_INDEX_MODEL) showModelHelpDialog();
             else showHelpDialog();
         }));
         pages.addView(bar, Ui.lp(MP, dp(58)));
-        FrameLayout host = new FrameLayout(this);
+        host = new FrameLayout(this);
         host.addView(floatScreen = buildFloatScreen());
         host.addView(modelScreen = buildModelScreen());
         host.addView(settingsScreen = buildSettings());
@@ -301,6 +321,14 @@ public class MainActivity extends Activity {
                     .setPositiveButton("关闭", null).show();
         }));
         links.addView(entry(R.drawable.ic_help, "使用说明", v -> showHelpDialog()));
+        links.addView(entry(R.drawable.ic_new_chat, "新对话", v -> openChat(null, "新对话")));
+        View rule = new View(this);
+        rule.setBackgroundColor(color(R.color.border));
+        links.addView(rule, Ui.margins(Ui.lp(MP, 1), this, 10, 12, 10, 20));
+        links.addView(Ui.medium(this, "历史对话", 13, color(R.color.muted)),
+                Ui.margins(Ui.lp(MP, WC), this, 14, 0, 14, 8));
+        history = column();
+        links.addView(history, Ui.lp(MP, WC));
         menu.addView(links);
         panel.addView(menu, Ui.lp(MP, 0, 1));
         View divider = new View(this);
@@ -324,8 +352,74 @@ public class MainActivity extends Activity {
         setContentView(drawer);
     }
 
+    private void loadHistory() {
+        ChatStore.get(this).list(topics -> {
+            if (isFinishing() || isDestroyed()) return;
+            history.removeAllViews();
+            if (topics.isEmpty()) {
+                TextView empty = Ui.tv(this, "还没有对话", 14, color(R.color.subtle), false);
+                history.addView(empty, Ui.margins(Ui.lp(MP, WC), this, 14, 8, 14, 12));
+            }
+            for (ChatStore.Topic topic : topics) {
+                LinearLayout line = row();
+                LinearLayout labels = column();
+                labels.addView(singleLine(topic.title, 15, color(R.color.ink)));
+                if (topic.count > 1) {
+                    labels.addView(singleLine(topic.count + " 条提问 · " + topic.latest, 12, color(R.color.muted)),
+                            Ui.margins(Ui.lp(MP, WC), this, 0, 4, 0, 0));
+                }
+                line.addView(labels, Ui.margins(Ui.lp(0, WC, 1), this, 14, 10, 0, 10));
+                action(line, v -> openChat(topic.id, topic.title));
+                ImageView more = tool(R.drawable.ic_more, "管理对话", v -> confirmDelete(topic));
+                more.setColorFilter(color(R.color.muted));
+                line.addView(more);
+                line.setOnLongClickListener(v -> { confirmDelete(topic); return true; });
+                history.addView(line, Ui.lp(MP, WC));
+            }
+        });
+    }
+
+    private TextView singleLine(String value, int size, int tint) {
+        TextView text = Ui.tv(this, value, size, tint, false);
+        text.setSingleLine();
+        text.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return text;
+    }
+
+    private void confirmDelete(ChatStore.Topic topic) {
+        new AlertDialog.Builder(this).setTitle("删除对话？")
+                .setMessage("将从本机删除「" + topic.title + "」及其中的全部问答。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (d,w) -> ChatStore.get(this).delete(topic.id)).show();
+    }
+
+    private void closeChat() {
+        if (chat == null) return;
+        chat.dispose();
+        host.removeView(chat);
+        chat = null;
+    }
+
+    private void openChat(String id, String name) {
+        closeChat();
+        chatTitle = name;
+        chat = new ChatView(this, id, null, () -> {
+            if (chat.session.turns.size() == 1) {
+                chatTitle = chat.session.turns.get(0).question;
+                title.setText(chatTitle);
+            }
+        }, () -> selectTab(TAB_INDEX_MODEL));
+        host.addView(chat, new FrameLayout.LayoutParams(MP, MP));
+        selectTab(TAB_INDEX_CHAT);
+        if (id == null) chat.focusInput();
+    }
+
     @Override public void onBackPressed() {
         if (drawer.isOpen()) drawer.setOpen(false);
+        else if (currentTab == TAB_INDEX_CHAT) {
+            selectTab(TAB_INDEX_FLOAT);
+            drawer.setOpen(true);
+        }
         else if (currentTab == TAB_INDEX_MODEL && fromSettings) selectTab(TAB_INDEX_SETTINGS);
         else if (currentTab != TAB_INDEX_FLOAT) selectTab(TAB_INDEX_FLOAT);
         else super.onBackPressed();
@@ -334,18 +428,19 @@ public class MainActivity extends Activity {
     private void selectTab(int index) {
         drawer.setOpen(false);
         if (index == TAB_INDEX_MODEL && currentTab != index) fromSettings = currentTab == TAB_INDEX_SETTINGS;
-        if (index != TAB_INDEX_MODEL) {
+        if (index != TAB_INDEX_MODEL || currentTab == TAB_INDEX_CHAT) {
             android.view.inputmethod.InputMethodManager keyboard = getSystemService(
                     android.view.inputmethod.InputMethodManager.class);
             keyboard.hideSoftInputFromWindow(modelScreen.getWindowToken(), 0);
             if (keyVisible) keyToggle.performClick();
         }
+        if (index != TAB_INDEX_CHAT) closeChat();
         currentTab = index;
         boolean home = index == TAB_INDEX_FLOAT;
         drawer.allowSwipe = home;
         navigation.setImageResource(home ? R.drawable.ic_panel : R.drawable.ic_back);
         navigation.setContentDescription(home ? "打开侧边栏" : "返回");
-        title.setText(home ? "悬浮搜题" : index == TAB_INDEX_MODEL ? "模型配置" : "设置");
+        title.setText(index == TAB_INDEX_CHAT ? chatTitle : home ? "悬浮搜题" : index == TAB_INDEX_MODEL ? "模型配置" : "设置");
         floatScreen.setVisibility(home ? View.VISIBLE : View.GONE);
         modelScreen.setVisibility(index == TAB_INDEX_MODEL ? View.VISIBLE : View.GONE);
         settingsScreen.setVisibility(index == TAB_INDEX_SETTINGS ? View.VISIBLE : View.GONE);
@@ -575,10 +670,10 @@ public class MainActivity extends Activity {
     private void showHelpDialog() {
         String message = "1. 打开“悬浮窗搜题”开关，按提示允许：显示在其他应用上层、截屏、通知。\n\n"
                 + "2. 屏幕右侧会出现深色悬浮球，可拖动到不遮挡题目的位置。\n\n"
-                + "3. 单击悬浮球：自动识屏截取当前画面（只保存在内存，不写入相册），底部出现预览面板。\n\n"
-                + "4. 截屏后不会自动作答：在底部输入你的问题并点击“发送”，才会调用你在“模型配置”中设置的模型。回答可复制，也可继续追问。\n\n"
+                + "3. 单击悬浮球：自动识屏截取当前画面（只保存在内存，不写入相册），底部会打开消息框。\n\n"
+                + "4. 点击发送才会将图片和问题发给模型。上拉短横线全屏，下拉收起，拖到底部关闭。再次点击悬浮球可重新截屏。\n\n"
                 + "5. 双击悬浮球：打开系统相机拍题，拍完同样等你发送问题后解答。\n\n"
-                + "6. 长按悬浮球 3 秒：关闭悬浮窗并停止识屏服务。\n\n"
+                + "6. 在主应用左侧菜单打开历史对话，继续追问或删除。历史只保留文字，重新打开后不再附带原图。\n\n7. 长按悬浮球 3 秒关闭悬浮窗。\n\n"
                 + "说明：Android 系统在每次开启截屏时都会弹出授权确认，这是系统隐私保护，无法绕过。不同品牌机型如果拦截悬浮窗，请在系统设置 > 应用管理 > 悬浮搜题中手动允许悬浮窗与后台运行。";
         new AlertDialog.Builder(this)
                 .setTitle("悬浮窗使用说明")
@@ -741,7 +836,7 @@ public class MainActivity extends Activity {
         promptField.setPadding(dp(12), dp(11), dp(12), dp(11));
         promptField.setMinHeight(dp(108));
         addField(advanced, promptField);
-        advanced.addView(smallHelper("作为 system 提示词发送给模型；留空会使用默认解题提示词。"));
+        advanced.addView(smallHelper("会同时使用内置的简明回答要求，留空则使用默认提示词。"));
 
         LinearLayout buttonRow = new LinearLayout(this);
         buttonRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -781,7 +876,7 @@ public class MainActivity extends Activity {
         privacy.setPadding(dp(14), dp(13), dp(14), dp(13));
         privacy.addView(Ui.medium(this, "隐私与计费说明", 13.5f, color(R.color.ink_soft)));
         TextView privacyText = Ui.tv(this,
-                "API Key 仅保存在本机应用私有存储。只有你在悬浮窗点击“发送”后，截图与问题才会直接发送到你配置的模型接口，不经过本应用以外的中转服务器；费用由你的模型服务商按调用量结算。",
+                "点击发送会将当前对话上下文和本次截取的图片发送到已配置的接口。历史对话只在本机保存文字。模型服务商可能按调用量收费。",
                 12.5f, color(R.color.muted), false);
         privacyText.setLineSpacing(0, 1.4f);
         LinearLayout.LayoutParams privacyTextLp = new LinearLayout.LayoutParams(MP, WC);

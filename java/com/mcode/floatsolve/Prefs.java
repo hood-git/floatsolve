@@ -53,7 +53,7 @@ public final class Prefs {
         c.model = p.getString(K_MODEL, "");
         c.maxTokens = p.getInt(K_MAX_TOKENS, 2048);
         c.systemPrompt = p.getString(K_SYSTEM_PROMPT, AppConfig.DEFAULT_SYSTEM_PROMPT);
-        if (c.systemPrompt == null || c.systemPrompt.trim().isEmpty()) {
+        if (c.systemPrompt == null || c.systemPrompt.trim().isEmpty() || AppConfig.LEGACY_PROMPT.equals(c.systemPrompt)) {
             c.systemPrompt = AppConfig.DEFAULT_SYSTEM_PROMPT;
         }
         return c;

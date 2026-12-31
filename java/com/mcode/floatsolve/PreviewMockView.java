@@ -3,11 +3,9 @@ package com.mcode.floatsolve;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.view.View;
 
@@ -113,106 +111,32 @@ public class PreviewMockView extends View {
         text(canvas, "几种说法中哪一种是正确的：（）", sx + pad, sy + dp(69),
                 7.6f, 0xFF1F2937, false);
 
-        // Recapture pill.
-        float pillW = dp(48);
-        float pillH = dp(16);
-        float pillX = sx + sw - pad - pillW;
-        float pillY = sy + dp(80);
-        paint.setColor(0xFFE7E9EE);
-        canvas.drawRoundRect(new RectF(pillX, pillY, pillX + pillW, pillY + pillH),
-                dp(8), dp(8), paint);
-        centerText(canvas, "重新框题", pillX + pillW / 2f, pillY + dp(11), 6.4f, 0xFF4B5563, false);
-
-        // Tabs.
-        float tabsY = sy + dp(111);
-        String[] tabs = {"1", "2", "AI解题", "4", "5"};
-        float[] widths = {dp(18), dp(18), dp(41), dp(18), dp(18)};
-        float gap = dp(5);
-        float total = 0;
-        for (float tw : widths) {
-            total += tw;
-        }
-        total += gap * (tabs.length - 1) + dp(25);
-        float tx = sx + (sw - total) / 2f;
-        for (int i = 0; i < tabs.length; i++) {
-            boolean selected = i == 2;
-            float tw = widths[i];
-            paint.setColor(selected ? 0xFF111827 : 0xFFF2F4F7);
-            canvas.drawRoundRect(new RectF(tx, tabsY, tx + tw, tabsY + dp(19)), dp(9.5f), dp(9.5f), paint);
-            centerText(canvas, tabs[i], tx + tw / 2f, tabsY + dp(12.5f), 6.9f,
-                    selected ? Color.WHITE : 0xFF475467, selected);
-            tx += tw + gap;
-        }
-        paint.setColor(0xFF111827);
-        canvas.drawCircle(tx + dp(9), tabsY + dp(9.5f), dp(9.5f), paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1.3f));
-        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setColor(0xFFF1F4F8);
+        canvas.drawRect(sx, sy + dp(110), sx + sw, sy + phoneH, paint);
         paint.setColor(Color.WHITE);
-        canvas.drawLine(tx + dp(6), tabsY + dp(6.5f), tx + dp(12), tabsY + dp(12.5f), paint);
-        canvas.drawLine(tx + dp(12), tabsY + dp(6.5f), tx + dp(6), tabsY + dp(12.5f), paint);
-
-        // AI answer panel.
-        float cardX = sx + dp(10);
-        float cardY = sy + dp(139);
-        float cardR = sx + sw - dp(10);
-        RectF card = new RectF(cardX, cardY, cardR, sy + phoneH + dp(20));
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(0, cardY, 0, cardY + dp(160),
-                0xFFE8F2FF, 0xFFFFFFFF, Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(card, dp(12), dp(12), paint);
-        paint.setShader(null);
-
-        // Small avatar.
-        paint.setColor(0xFF2F6BFF);
-        canvas.drawCircle(cardX + dp(19), cardY + dp(19), dp(8.5f), paint);
-        centerText(canvas, "AI", cardX + dp(19), cardY + dp(21.8f), 6.2f, Color.WHITE, true);
-        text(canvas, "AI 解题", cardX + dp(32), cardY + dp(22.5f), 8.8f, 0xFF1F4FD8, true);
-
-        String[] lines = {
-                "本题可根据曲线运动中切向加速度、法向",
-                "加速度的概念以及匀速率运动的特点，",
-                "对各选项逐一进行分析。",
-        };
-        float ly = cardY + dp(40);
-        for (String line : lines) {
-            text(canvas, line, cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-            ly += dp(11.5f);
-        }
-        ly += dp(5);
-        text(canvas, "选项 A", cardX + dp(11), ly, 7.4f, 0xFF111827, true);
-        ly += dp(11.5f);
-        text(canvas, "切向加速度是描述速度大小变化快慢", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "的物理量。当物体做曲线运动时，速度", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "大小可能不变，此时切向加速度为零，", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "所以沿曲线运动的物体切向加速度不", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "一定为零。选项 A 错误。", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(15);
-        text(canvas, "选项 B", cardX + dp(11), ly, 7.4f, 0xFF111827, true);
-        ly += dp(11.5f);
-        text(canvas, "法向加速度描述速度方向变化的快慢，", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "曲线运动中速度方向时刻改变，因此法", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "向加速度不为零，选项 B 正确。", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(16);
-        text(canvas, "选项 C", cardX + dp(11), ly, 7.4f, 0xFF111827, true);
-        ly += dp(11.5f);
-        text(canvas, "法向加速度改变速度方向，不改变速度", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "大小。匀速率曲线运动中法向加速度不", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
-        ly += dp(11.5f);
-        text(canvas, "为零，选项 C 错误。", cardX + dp(11), ly, 7.1f, 0xFF344054, false);
+        canvas.drawRoundRect(new RectF(sx, sy + dp(140), sx + sw, sy + phoneH + dp(10)), dp(14), dp(14), paint);
+        paint.setColor(0xFFCDD3DC);
+        canvas.drawRoundRect(new RectF(sx + sw/2 - dp(12), sy + dp(148), sx + sw/2 + dp(12), sy + dp(151)), dp(2), dp(2), paint);
+        paint.setColor(0xFFEDF2FC);
+        canvas.drawRoundRect(new RectF(sx + sw - dp(98), sy + dp(164), sx + sw - dp(10), sy + dp(186)), dp(10), dp(10), paint);
+        centerText(canvas, "曲线运动有何特点？", sx + sw - dp(54), sy + dp(178), 8, 0xFF172033, false);
+        text(canvas, "速度的方向不断改变，速度的大小", sx + pad, sy + dp(209), 9, 0xFF172033, false);
+        text(canvas, "可以不变，例如匀速圆周运动。", sx + pad, sy + dp(224), 9, 0xFF172033, false);
+        text(canvas, "复制回答", sx + pad, sy + dp(245), 7, 0xFF687489, false);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(1));
+        paint.setColor(0xFFE0E4EA);
+        canvas.drawRoundRect(new RectF(sx + dp(9), sy + dp(282), sx + sw - dp(9), sy + dp(311)), dp(14), dp(14), paint);
+        text(canvas, "发消息", sx + dp(21), sy + dp(300), 9, 0xFF969DA9, false);
+        paint.setColor(0xFF172033);
+        canvas.drawCircle(sx + sw - dp(25), sy + dp(296), dp(11), paint);
+        centerText(canvas, "↑", sx + sw - dp(25), sy + dp(300), 12, Color.WHITE, true);
 
         canvas.restore();
 
         // Floating ball above the phone content, near the right edge.
         float bx = sx + sw - dp(25);
-        float by = Math.min(h - dp(32), sy + dp(232));
+        float by = Math.min(h - dp(32), sy + dp(98));
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x33101828);
         canvas.drawCircle(bx, by, dp(16.5f), paint);

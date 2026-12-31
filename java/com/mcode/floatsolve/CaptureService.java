@@ -9,18 +9,13 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
 import android.graphics.PixelFormat;
-import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -31,11 +26,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.provider.Settings;
-import android.text.InputType;
 import android.util.DisplayMetrics;
-import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -44,27 +36,15 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
-import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.LinearInterpolator;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Foreground overlay service: keeps the floating ball alive, captures the screen through
@@ -90,7 +70,6 @@ public class CaptureService extends Service {
 
     private WindowManager windowManager;
     private Handler mainHandler;
-    private ExecutorService executor;
     private InputMethodManager inputMethodManager;
 
     private MediaProjection mediaProjection;
@@ -116,24 +95,13 @@ public class CaptureService extends Service {
     private int sheetBallSavedY = Integer.MIN_VALUE;
     private boolean sheetBallMoved = false;
 
-    private FrameLayout sheetRoot;
-    private boolean sheetVisible = false;
-    private boolean isPhotoSheet = false;
-    private Bitmap currentBitmap;
-    private boolean modelLoading = false;
-    private int requestGeneration = 0;
-    private final List<ModelClient.Turn> conversationTurns = new ArrayList<>();
-
-    private TextView tabPreview;
-    private TextView tabAnswer;
-    private TextView statusView;
-    private TextView sendButton;
-    private LinearLayout previewPanel;
-    private LinearLayout answerPanel;
-    private LinearLayout conversationBox;
-    private ScrollView answerScroll;
-    private EditText inputBox;
-    private int sheetMode = 0;
+    private LinearLayout sheetRoot;
+    private ChatView sheetChat;
+    private int desiredHeight;
+    private View handle;
+    private boolean full;
+    private boolean hasMessages;
+    private ValueAnimator resize;
 
     private final Runnable captureTimeoutRunnable = new Runnable() {
         @Override
@@ -219,7 +187,6 @@ public class CaptureService extends Service {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         mainHandler = new Handler(Looper.getMainLooper());
-        executor = Executors.newSingleThreadExecutor();
         inputMethodManager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         ballSize = dp(58);
     }
@@ -331,6 +298,7 @@ public class CaptureService extends Service {
         }
         attachBall();
         clampBallToScreen();
+        if (sheetRoot != null) snap(full);
         if (interrupted) {
             toast("屏幕已旋转，请重新截屏");
         }
@@ -451,7 +419,7 @@ public class CaptureService extends Service {
         }
         captureInFlight = true;
         final int gen = ++captureGeneration;
-        boolean hadSheet = sheetVisible || sheetRoot != null;
+        boolean hadSheet = sheetRoot != null;
         hideSheet();
 
         Runnable arm = new Runnable() {
@@ -577,7 +545,7 @@ public class CaptureService extends Service {
         }
         captureInFlight = false;
         attachBall();
-        showSheet(bitmap, false);
+        showSheet(bitmap);
     }
 
     private void onCaptureFailed(String message, int gen) {
@@ -886,7 +854,8 @@ public class CaptureService extends Service {
                     }
                 }
             }
-            showSheet(bitmap, true);
+            photo.delete();
+            showSheet(bitmap);
         } catch (OutOfMemoryError e) {
             toast("照片过大，无法加载");
         } catch (Exception e) {
@@ -894,48 +863,119 @@ public class CaptureService extends Service {
         }
     }
 
-    private void showSheet(Bitmap bitmap, boolean photo) {
+    private int restingHeight() {
+        return hasMessages ? Math.max(dp(210), screenHeight * 54 / 100) : dp(116);
+    }
+
+    private void showSheet(Bitmap bitmap) {
         hideSheet();
-        if (destroying || bitmap == null || !Settings.canDrawOverlays(this)) {
-            return;
-        }
-        currentBitmap = bitmap;
-        isPhotoSheet = photo;
-        conversationTurns.clear();
-        modelLoading = false;
-        sheetMode = 0;
-        buildSheetUi(photo, bitmap);
-        if (sheetRoot == null) {
-            return;
-        }
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
+        if (destroying || bitmap == null || !Settings.canDrawOverlays(this)) return;
+        full = false;
+        hasMessages = false;
+        desiredHeight = restingHeight();
+        sheetRoot = new LinearLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                // A fixed-height overlay gets clipped by the IME. Use the actual available frame.
+                int minimum = sheetChat == null ? 0 : dp(38) + sheetChat.composerHeight();
+                int actual = Math.min(Math.max(desiredHeight, minimum), MeasureSpec.getSize(height));
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(actual, MeasureSpec.EXACTLY));
+            }
+
+            @Override public boolean dispatchKeyEvent(KeyEvent event) {
+                if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                    if (event.getAction() == KeyEvent.ACTION_UP) hideSheet();
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+        };
+        sheetRoot.setOrientation(LinearLayout.VERTICAL);
+        sheetRoot.setBackground(Ui.bgTop(0xFFFFFFFF, 24, this));
+        FrameLayout grip = new FrameLayout(this);
+        View line = new View(this);
+        line.setBackground(Ui.bg(0xFFC3C8D0, 3, this));
+        grip.addView(line, new FrameLayout.LayoutParams(dp(44), dp(5), Gravity.CENTER));
+        handle = grip;
+        handle.setContentDescription("上拉全屏，下拉关闭");
+        handle.setOnClickListener(v -> snap(!full));
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            float startY;
+            int height;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        if (resize != null) resize.cancel();
+                        startY = e.getRawY();
+                        height = sheetRoot.getHeight();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        setHeight(Math.max(dp(100), height + Math.round(startY - e.getRawY())));
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        float dy = e.getRawY() - startY;
+                        if (dy > dp(35) && (!full || height - dy < height * .30f
+                                || e.getRawY() > screenHeight * .84f)) {
+                            hideSheet();
+                        } else if (Math.abs(dy) < ViewConfiguration.get(CaptureService.this).getScaledTouchSlop()) {
+                            v.performClick();
+                        } else {
+                            snap(Math.abs(dy) < dp(24) ? full : dy < 0);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        snap(full);
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+        sheetRoot.addView(handle, Ui.lp(MP, dp(38)));
+        sheetChat = new ChatView(this, null, bitmap, () -> {
+            hasMessages = true;
+            snap(full);
+        }, this::openModelConfig);
+        sheetRoot.addView(sheetChat, Ui.lp(MP, 0, 1));
+        WindowManager.LayoutParams sheetParams = new WindowManager.LayoutParams(MP, WC,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_DIM_BEHIND
                         | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.BOTTOM | Gravity.START;
-        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-                | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
+        sheetParams.dimAmount = .12f;
+        sheetParams.gravity = Gravity.BOTTOM | Gravity.START;
+        sheetParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
         try {
-            windowManager.addView(sheetRoot, params);
-            sheetVisible = true;
-        } catch (Exception e) {
-            sheetRoot = null;
-            sheetVisible = false;
-            toast("显示解题面板失败");
+            windowManager.addView(sheetRoot, sheetParams);
+            sheetChat.focusInput();
+        } catch (RuntimeException e) {
+            hideSheet();
+            toast("无法打开聊天窗口");
             return;
         }
         bringBallToFront();
         moveBallForSheet();
     }
 
-    /**
-     * While the bottom sheet is open (and while the IME pans it up), keep the ball in the
-     * top-right safe area so it can never sit on top of the input row or the send button.
-     */
+    private void setHeight(int px) {
+        if (sheetRoot == null || !sheetRoot.isAttachedToWindow()) return;
+        desiredHeight = Math.min(screenHeight, px);
+        sheetRoot.requestLayout();
+    }
+
+    private void snap(boolean expand) {
+        if (resize != null) resize.cancel();
+        full = expand;
+        handle.setContentDescription(full ? "下拉收起，拖到底部关闭" : "上拉全屏，下拉关闭");
+        sheetRoot.setBackground(Ui.bgTop(0xFFFFFFFF, full ? 0 : 24, this));
+        if (ballView != null) ballView.setVisibility(full ? View.INVISIBLE : View.VISIBLE);
+        resize = ValueAnimator.ofInt(sheetRoot.getHeight(), full ? screenHeight : restingHeight());
+        resize.setDuration(180);
+        resize.addUpdateListener(a -> setHeight((int) a.getAnimatedValue()));
+        resize.start();
+    }
+
     private void moveBallForSheet() {
         if (ballView == null || !ballAttached || ballParams == null) {
             return;
@@ -972,610 +1012,19 @@ public class CaptureService extends Service {
     }
 
     private void hideSheet() {
-        requestGeneration++;
-        sheetVisible = false;
-        modelLoading = false;
-        conversationTurns.clear();
-        currentBitmap = null;
-        FrameLayout toRemove = sheetRoot;
+        if (resize != null) resize.cancel();
+        resize = null;
+        if (sheetChat != null) sheetChat.dispose();
+        sheetChat = null;
+        if (sheetRoot != null) {
+            hideKeyboardFor(sheetRoot);
+            if (sheetRoot.isAttachedToWindow()) windowManager.removeViewImmediate(sheetRoot);
+        }
         sheetRoot = null;
-        if (toRemove != null) {
-            hideKeyboardFor(toRemove);
-            try {
-                if (toRemove.isAttachedToWindow()) {
-                    windowManager.removeViewImmediate(toRemove);
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        clearSheetRefs();
+
+        handle = null;
+        if (ballView != null) ballView.setVisibility(View.VISIBLE);
         restoreBallAfterSheet();
-    }
-
-    private void clearSheetRefs() {
-        tabPreview = null;
-        tabAnswer = null;
-        statusView = null;
-        sendButton = null;
-        previewPanel = null;
-        answerPanel = null;
-        conversationBox = null;
-        answerScroll = null;
-        inputBox = null;
-        sheetMode = 0;
-    }
-
-    private void buildSheetUi(final boolean photo, Bitmap bitmap) {
-        FrameLayout root = new FrameLayout(this) {
-            @Override
-            public boolean dispatchKeyEvent(KeyEvent event) {
-                if (event.getKeyCode() == KeyEvent.KEYCODE_BACK
-                        && event.getAction() == KeyEvent.ACTION_UP) {
-                    hideSheet();
-                    return true;
-                }
-                return super.dispatchKeyEvent(event);
-            }
-        };
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.WHITE);
-        float radius = dp(24);
-        background.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
-        root.setBackground(background);
-        root.setElevation(dp(18));
-        final int padH = dp(16);
-        final int padTop = dp(10);
-        final int padBottom = dp(12);
-        root.setPadding(padH, padTop, padH, padBottom);
-        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override
-            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                int bottomInset;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    int navBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
-                    int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
-                    bottomInset = Math.max(navBottom, imeBottom);
-                } else {
-                    bottomInset = insets.getSystemWindowInsetBottom();
-                }
-                int wanted = padBottom + Math.max(0, bottomInset);
-                if (v.getPaddingBottom() != wanted) {
-                    v.setPadding(padH, padTop, padH, wanted);
-                }
-                return insets;
-            }
-        });
-
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        root.addView(column, new FrameLayout.LayoutParams(MP, WC));
-
-        View handle = new View(this);
-        handle.setBackground(Ui.bg(0xFFD0D5DD, 2, this));
-        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(38), dp(4));
-        handleLp.gravity = Gravity.CENTER_HORIZONTAL;
-        handleLp.bottomMargin = dp(8);
-        column.addView(handle, handleLp);
-
-        LinearLayout tabRow = new LinearLayout(this);
-        tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabRow.setGravity(Gravity.CENTER_VERTICAL);
-        tabPreview = Ui.medium(this, photo ? "照片预览" : "截屏预览", 14, 0xFF667085);
-        tabPreview.setPadding(dp(14), dp(7), dp(14), dp(7));
-        tabPreview.setClickable(true);
-        tabPreview.setFocusable(true);
-        tabPreview.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                switchSheetMode(0);
-            }
-        });
-        tabRow.addView(tabPreview, new LinearLayout.LayoutParams(WC, WC));
-
-        tabAnswer = Ui.medium(this, "AI 解题", 14, 0xFF667085);
-        tabAnswer.setPadding(dp(14), dp(7), dp(14), dp(7));
-        tabAnswer.setClickable(true);
-        tabAnswer.setFocusable(true);
-        tabAnswer.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                switchSheetMode(1);
-            }
-        });
-        LinearLayout.LayoutParams answerTabLp = new LinearLayout.LayoutParams(WC, WC);
-        answerTabLp.leftMargin = dp(6);
-        tabRow.addView(tabAnswer, answerTabLp);
-
-        View spacer = new View(this);
-        tabRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        ImageView close = new ImageView(this);
-        close.setImageResource(R.drawable.ic_close);
-        close.setColorFilter(0xFF344054);
-        close.setBackground(Ui.bgOval(0xFFF2F4F7, this));
-        close.setPadding(dp(7), dp(7), dp(7), dp(7));
-        close.setContentDescription("收起解题面板");
-        close.setClickable(true);
-        close.setFocusable(true);
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                hideSheet();
-            }
-        });
-        tabRow.addView(close, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        column.addView(tabRow, new LinearLayout.LayoutParams(MP, WC));
-
-        FrameLayout contentFrame = new FrameLayout(this);
-        column.addView(contentFrame, new LinearLayout.LayoutParams(MP, WC));
-
-        // Preview panel.
-        previewPanel = new LinearLayout(this);
-        previewPanel.setOrientation(LinearLayout.VERTICAL);
-
-        FrameLayout imageBox = new FrameLayout(this);
-        imageBox.setBackground(Ui.bg(0xFFF2F4F7, 14, this));
-        imageBox.setClipToOutline(true);
-        imageBox.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
-        ImageView preview = new ImageView(this);
-        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        preview.setImageBitmap(bitmap);
-        int imagePad = dp(2);
-        preview.setPadding(imagePad, imagePad, imagePad, imagePad);
-        imageBox.addView(preview, new FrameLayout.LayoutParams(MP, MP));
-
-        TextView recapture = Ui.medium(this, photo ? "重新拍照" : "重新截屏", 12, Color.WHITE);
-        recapture.setBackground(Ui.bg(0xB3101828, 16, this));
-        recapture.setPadding(dp(11), dp(6), dp(11), dp(6));
-        recapture.setClickable(true);
-        recapture.setFocusable(true);
-        recapture.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onRecaptureClicked();
-            }
-        });
-        FrameLayout.LayoutParams recaptureLp = new FrameLayout.LayoutParams(WC, WC);
-        recaptureLp.gravity = Gravity.TOP | Gravity.END;
-        recaptureLp.setMargins(0, dp(8), dp(8), 0);
-        imageBox.addView(recapture, recaptureLp);
-
-        previewPanel.addView(imageBox, new LinearLayout.LayoutParams(MP, dp(212)));
-
-        statusView = Ui.tv(this, photo
-                        ? "已拍照，输入你的问题后点击发送；未发送前不会请求模型。"
-                        : "已截屏，输入你的问题后点击发送；未发送前不会请求模型。",
-                12.5f, 0xFF667085, false);
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(MP, WC);
-        statusLp.setMargins(dp(2), dp(10), dp(2), 0);
-        previewPanel.addView(statusView, statusLp);
-
-        HorizontalScrollView suggestionScroll = new HorizontalScrollView(this);
-        suggestionScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout suggestionRow = new LinearLayout(this);
-        suggestionRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] suggestions = {"解答图中的题目", "请给出详细解析", "只告诉我答案"};
-        for (int i = 0; i < suggestions.length; i++) {
-            final String suggestion = suggestions[i];
-            TextView chip = Ui.tv(this, suggestion, 12, 0xFF344054, false);
-            chip.setBackground(Ui.bg(0xFFF2F4F7, 16, this));
-            chip.setPadding(dp(12), dp(6), dp(12), dp(6));
-            chip.setClickable(true);
-            chip.setFocusable(true);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (inputBox != null) {
-                        inputBox.setText(suggestion);
-                        inputBox.setSelection(suggestion.length());
-                        inputBox.requestFocus();
-                        showKeyboard(inputBox);
-                    }
-                }
-            });
-            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(WC, WC);
-            chipLp.rightMargin = dp(8);
-            suggestionRow.addView(chip, chipLp);
-        }
-        suggestionScroll.addView(suggestionRow,
-                new FrameLayout.LayoutParams(WC, WC));
-        LinearLayout.LayoutParams suggestionLp = new LinearLayout.LayoutParams(MP, WC);
-        suggestionLp.topMargin = dp(9);
-        previewPanel.addView(suggestionScroll, suggestionLp);
-
-        contentFrame.addView(previewPanel, new FrameLayout.LayoutParams(MP, WC));
-
-        // Answer panel.
-        answerPanel = new LinearLayout(this);
-        answerPanel.setOrientation(LinearLayout.VERTICAL);
-        answerScroll = new ScrollView(this);
-        answerScroll.setVerticalScrollBarEnabled(false);
-        conversationBox = new LinearLayout(this);
-        conversationBox.setOrientation(LinearLayout.VERTICAL);
-        conversationBox.setPadding(0, dp(10), 0, 0);
-        TextView empty = Ui.tv(this, "发送问题后，AI 解答会显示在这里。", 13, 0xFF98A2B3, false);
-        empty.setGravity(Gravity.CENTER);
-        empty.setTag("empty");
-        empty.setPadding(dp(8), dp(34), dp(8), dp(34));
-        conversationBox.addView(empty, new LinearLayout.LayoutParams(MP, WC));
-        answerScroll.addView(conversationBox, new ScrollView.LayoutParams(MP, WC));
-        answerPanel.addView(answerScroll, new LinearLayout.LayoutParams(MP, dp(248)));
-        answerPanel.setVisibility(View.GONE);
-        contentFrame.addView(answerPanel, new FrameLayout.LayoutParams(MP, WC));
-
-        // Input row.
-        LinearLayout inputRow = new LinearLayout(this);
-        inputRow.setOrientation(LinearLayout.HORIZONTAL);
-        inputRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.BOTTOM);
-        LinearLayout.LayoutParams inputRowLp = new LinearLayout.LayoutParams(MP, WC);
-        inputRowLp.topMargin = dp(10);
-        column.addView(inputRow, inputRowLp);
-
-        inputBox = new EditText(this);
-        inputBox.setHint("输入问题，例如：解答图中的题目");
-        inputBox.setHintTextColor(0xFF98A2B3);
-        inputBox.setTextColor(0xFF101828);
-        inputBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        inputBox.setBackground(Ui.bg(0xFFF2F4F7, 12, this));
-        inputBox.setPadding(dp(12), dp(10), dp(12), dp(10));
-        inputBox.setMinHeight(dp(46));
-        inputBox.setMaxLines(4);
-        inputBox.setSingleLine(false);
-        inputBox.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        inputBox.setVerticalScrollBarEnabled(true);
-        inputRow.addView(inputBox, new LinearLayout.LayoutParams(0, WC, 1f));
-
-        sendButton = Ui.medium(this, "发送", 14.5f, Color.WHITE);
-        sendButton.setGravity(Gravity.CENTER);
-        sendButton.setBackground(Ui.bg(0xFF101828, 12, this));
-        sendButton.setPadding(dp(16), dp(13), dp(16), dp(13));
-        sendButton.setClickable(true);
-        sendButton.setFocusable(true);
-        sendButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                sendQuestion();
-            }
-        });
-        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(WC, WC);
-        sendLp.leftMargin = dp(8);
-        inputRow.addView(sendButton, sendLp);
-
-        TextView footer = Ui.tv(this, "解答由你配置的模型生成，请注意核对。", 11, 0xFF98A2B3, false);
-        footer.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams footerLp = new LinearLayout.LayoutParams(MP, WC);
-        footerLp.topMargin = dp(8);
-        column.addView(footer, footerLp);
-
-        sheetRoot = root;
-        switchSheetMode(0);
-    }
-
-    private void switchSheetMode(int mode) {
-        sheetMode = mode;
-        if (previewPanel != null) {
-            previewPanel.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
-        }
-        if (answerPanel != null) {
-            answerPanel.setVisibility(mode == 1 ? View.VISIBLE : View.GONE);
-        }
-        styleTab(tabPreview, mode == 0);
-        styleTab(tabAnswer, mode == 1);
-        if (mode == 1) {
-            scrollAnswerToBottom();
-        }
-    }
-
-    private void styleTab(TextView tab, boolean selected) {
-        if (tab == null) {
-            return;
-        }
-        tab.setTextColor(selected ? Color.WHITE : 0xFF667085);
-        tab.setBackground(selected ? Ui.bg(0xFF101828, 18, this) : Ui.bg(0x00000000, 18, this));
-    }
-
-    private void onRecaptureClicked() {
-        if (isPhotoSheet) {
-            launchCameraForPhoto();
-        } else {
-            triggerScreenCapture();
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Question sending and conversation bubbles
-    // ---------------------------------------------------------------------------------------
-
-    private void sendQuestion() {
-        if (sheetRoot == null || currentBitmap == null || modelLoading) {
-            return;
-        }
-        final String question = inputBox == null ? "" : inputBox.getText().toString().trim();
-        if (question.isEmpty()) {
-            if (inputBox != null) {
-                inputBox.setError("先输入你的问题");
-                inputBox.requestFocus();
-                showKeyboard(inputBox);
-            }
-            return;
-        }
-        final Prefs.ModelConfig cfg = Prefs.getModelConfig(this);
-        if (!cfg.isConfigured()) {
-            showConfigNeeded();
-            return;
-        }
-        modelLoading = true;
-        setSendBusy(true);
-        if (inputBox != null) {
-            inputBox.setText("");
-            hideKeyboardFor(inputBox);
-        }
-        final int gen = requestGeneration;
-        final Bitmap image = currentBitmap;
-        final boolean first = conversationTurns.isEmpty();
-        conversationTurns.add(new ModelClient.Turn("user", question, first));
-        final List<ModelClient.Turn> history = new ArrayList<>(conversationTurns);
-        removeEmptyState();
-        addUserBubble(question);
-        final View loading = addLoadingBubble();
-        switchSheetMode(1);
-        scrollAnswerToBottom();
-
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final String answer = ModelClient.solve(cfg, history, image);
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (gen != requestGeneration || sheetRoot == null) {
-                                return;
-                            }
-                            modelLoading = false;
-                            removeBubble(loading);
-                            conversationTurns.add(new ModelClient.Turn("assistant", answer, false));
-                            View answerRow = addAssistantBubble(answer);
-                            setSendBusy(false);
-                            scrollAnswerToTop(answerRow);
-                        }
-                    });
-                } catch (final ModelClient.ModelException e) {
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            onModelFailure(gen, loading, question, e.getMessage());
-                        }
-                    });
-                } catch (final Throwable t) {
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            String message = t.getMessage() == null || t.getMessage().isEmpty()
-                                    ? t.getClass().getSimpleName() : t.getMessage();
-                            onModelFailure(gen, loading, question, "解题失败：" + message);
-                        }
-                    });
-                }
-            }
-        });
-    }
-
-    private void onModelFailure(int gen, View loading, String question, String message) {
-        if (gen != requestGeneration || sheetRoot == null) {
-            return;
-        }
-        modelLoading = false;
-        removeBubble(loading);
-        if (!conversationTurns.isEmpty()) {
-            conversationTurns.remove(conversationTurns.size() - 1);
-        }
-        addErrorBubble(message);
-        setSendBusy(false);
-        if (inputBox != null && inputBox.getText().toString().trim().isEmpty()) {
-            inputBox.setText(question);
-            inputBox.setSelection(question.length());
-        }
-        scrollAnswerToBottom();
-    }
-
-    private void setSendBusy(boolean busy) {
-        if (sendButton == null) {
-            return;
-        }
-        sendButton.setEnabled(!busy);
-        sendButton.setText(busy ? "思考中" : "发送");
-        sendButton.setBackground(Ui.bg(busy ? 0xFF98A2B3 : 0xFF101828, 12, this));
-    }
-
-    private void removeEmptyState() {
-        if (conversationBox == null) {
-            return;
-        }
-        if (conversationBox.getChildCount() == 1
-                && "empty".equals(conversationBox.getChildAt(0).getTag())) {
-            conversationBox.removeAllViews();
-        }
-    }
-
-    private void removeBubble(View bubble) {
-        if (conversationBox != null && bubble != null) {
-            conversationBox.removeView(bubble);
-        }
-    }
-
-    private void addUserBubble(String text) {
-        if (conversationBox == null) {
-            return;
-        }
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        View spacer = new View(this);
-        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        TextView bubble = Ui.tv(this, text, 14, 0xFF101828, false);
-        bubble.setLineSpacing(0, 1.3f);
-        bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.76f));
-        bubble.setBackground(Ui.bg(0xFFEAF2FF, 14, this));
-        bubble.setPadding(dp(12), dp(9), dp(12), dp(9));
-        bubble.setTextIsSelectable(true);
-        row.addView(bubble, new LinearLayout.LayoutParams(WC, WC));
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(MP, WC);
-        rowLp.bottomMargin = dp(10);
-        conversationBox.addView(row, rowLp);
-    }
-
-    private View addAssistantBubble(final String answer) {
-        if (conversationBox == null) {
-            return null;
-        }
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Ui.bg(0xFFF7F8FA, 14, this));
-        card.setPadding(dp(12), dp(11), dp(12), dp(9));
-        TextView body = Ui.tv(this, MarkdownRenderer.render(answer), 14, 0xFF1D2939, false);
-        body.setLineSpacing(0, 1.38f);
-        body.setTextIsSelectable(true);
-        card.addView(body, new LinearLayout.LayoutParams(MP, WC));
-        TextView copy = Ui.medium(this, "复制回答", 12, 0xFF2F6BFF);
-        copy.setPadding(0, dp(8), dp(8), dp(2));
-        copy.setClickable(true);
-        copy.setFocusable(true);
-        copy.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                copyAnswer(answer);
-            }
-        });
-        card.addView(copy, new LinearLayout.LayoutParams(WC, WC));
-        row.addView(card, new LinearLayout.LayoutParams(0, WC, 1f));
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(MP, WC);
-        rowLp.bottomMargin = dp(10);
-        conversationBox.addView(row, rowLp);
-        return row;
-    }
-
-    private View addLoadingBubble() {
-        if (conversationBox == null) {
-            return null;
-        }
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout bubble = new LinearLayout(this);
-        bubble.setOrientation(LinearLayout.HORIZONTAL);
-        bubble.setGravity(Gravity.CENTER_VERTICAL);
-        bubble.setBackground(Ui.bg(0xFFF2F4F7, 14, this));
-        bubble.setPadding(dp(12), dp(9), dp(14), dp(9));
-        ProgressBar spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(0xFF2F6BFF));
-        bubble.addView(spinner, new LinearLayout.LayoutParams(dp(18), dp(18)));
-        TextView label = Ui.tv(this, "正在思考…", 13.5f, 0xFF475467, false);
-        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(WC, WC);
-        labelLp.leftMargin = dp(8);
-        bubble.addView(label, labelLp);
-        outer.addView(bubble, new LinearLayout.LayoutParams(WC, WC));
-        LinearLayout.LayoutParams outerLp = new LinearLayout.LayoutParams(MP, WC);
-        outerLp.bottomMargin = dp(10);
-        conversationBox.addView(outer, outerLp);
-        return outer;
-    }
-
-    private View buildErrorBubble(String message, boolean withConfigAction) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Ui.stroke(0xFFFEF3F2, 14, 0xFFFECDCA, 1, this));
-        card.setPadding(dp(12), dp(11), dp(12), dp(10));
-        TextView text = Ui.tv(this, message, 13.5f, 0xFFB42318, false);
-        text.setLineSpacing(0, 1.35f);
-        card.addView(text, new LinearLayout.LayoutParams(MP, WC));
-        if (withConfigAction) {
-            TextView action = Ui.medium(this, "打开模型配置", 13, 0xFFB42318);
-            action.setPadding(0, dp(8), 0, dp(2));
-            action.setClickable(true);
-            action.setFocusable(true);
-            action.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    openModelConfig();
-                }
-            });
-            card.addView(action, new LinearLayout.LayoutParams(WC, WC));
-        }
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(card, new LinearLayout.LayoutParams(MP, WC));
-        return row;
-    }
-
-    private void addErrorBubble(String message) {
-        if (conversationBox == null) {
-            return;
-        }
-        removeEmptyState();
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MP, WC);
-        lp.bottomMargin = dp(10);
-        conversationBox.addView(buildErrorBubble(message, true), lp);
-    }
-
-    private void showConfigNeeded() {
-        if (conversationBox == null) {
-            return;
-        }
-        switchSheetMode(1);
-        for (int i = 0; i < conversationBox.getChildCount(); i++) {
-            if ("configError".equals(conversationBox.getChildAt(i).getTag())) {
-                scrollAnswerToBottom();
-                return;
-            }
-        }
-        removeEmptyState();
-        View bubble = buildErrorBubble(
-                "还没有配置模型。请先在「模型配置」里填写 API 地址、API Key 和模型名称。", true);
-        bubble.setTag("configError");
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MP, WC);
-        lp.bottomMargin = dp(10);
-        conversationBox.addView(bubble, lp);
-        scrollAnswerToBottom();
-    }
-
-    private void scrollAnswerToBottom() {
-        if (answerScroll == null) {
-            return;
-        }
-        answerScroll.post(new Runnable() {
-            @Override
-            public void run() {
-                if (answerScroll != null) {
-                    answerScroll.fullScroll(View.FOCUS_DOWN);
-                }
-            }
-        });
-    }
-
-    private void scrollAnswerToTop(final View target) {
-        if (answerScroll == null || target == null) {
-            return;
-        }
-        answerScroll.post(new Runnable() {
-            @Override
-            public void run() {
-                if (answerScroll != null && target.getParent() == conversationBox) {
-                    int y = target.getTop();
-                    answerScroll.scrollTo(0, Math.max(0, y - dp(4)));
-                }
-            }
-        });
-    }
-
-    private void copyAnswer(String answer) {
-        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("AI 解答", answer));
-            toast("已复制回答");
-        }
     }
 
     private void openModelConfig() {
@@ -1593,17 +1042,6 @@ public class CaptureService extends Service {
     // ---------------------------------------------------------------------------------------
     // Helpers and lifecycle
     // ---------------------------------------------------------------------------------------
-
-    private void showKeyboard(View view) {
-        if (view == null || inputMethodManager == null) {
-            return;
-        }
-        try {
-            view.requestFocus();
-            inputMethodManager.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
-        } catch (Exception ignored) {
-        }
-    }
 
     private void hideKeyboardFor(View view) {
         if (view == null || inputMethodManager == null) {
@@ -1630,7 +1068,6 @@ public class CaptureService extends Service {
     public void onDestroy() {
         destroying = true;
         sRunning = false;
-        requestGeneration++;
         captureGeneration++;
         captureInFlight = false;
         if (mainHandler != null) {
@@ -1641,9 +1078,6 @@ public class CaptureService extends Service {
         detachBall();
         ballView = null;
         releaseProjection();
-        if (executor != null) {
-            executor.shutdownNow();
-        }
         stopForegroundCompat();
         notifyStateChanged();
         super.onDestroy();
