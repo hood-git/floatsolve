@@ -90,6 +90,8 @@ public class CaptureService extends Service {
     private FloatingBallView ballView;
     private WindowManager.LayoutParams ballParams;
     private int ballSize;
+    private int savedPositionInset;
+    private int ballEdge;
     private boolean ballAttached = false;
     private Runnable pendingSingleTap;
     private int sheetBallSavedY = Integer.MIN_VALUE;
@@ -188,7 +190,9 @@ public class CaptureService extends Service {
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         mainHandler = new Handler(Looper.getMainLooper());
         inputMethodManager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-        ballSize = dp(58);
+        ballSize = dp(29);
+        // Saved positions use the old 58 dp window origin. Preserve its center on upgrade.
+        savedPositionInset = (dp(58) - ballSize) / 2;
     }
 
     @Override
@@ -570,20 +574,33 @@ public class CaptureService extends Service {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
-        ballParams.gravity = Gravity.TOP | Gravity.START;
+        ballParams.gravity = Gravity.TOP | Gravity.LEFT;
+        ballEdge = Prefs.getBallEdge(this);
         int defaultX = screenWidth - ballSize - dp(10);
         int defaultY = Math.round(screenHeight * 0.32f);
-        ballParams.x = clampX(Prefs.getBallX(this, defaultX));
-        ballParams.y = clampY(Prefs.getBallY(this, defaultY));
+        ballParams.x = clampX(Prefs.getBallX(this, defaultX - savedPositionInset) + savedPositionInset);
+        ballParams.y = clampY(Prefs.getBallY(this, defaultY - savedPositionInset) + savedPositionInset);
         ballView.setOnTouchListener(new BallTouchListener());
+    }
+
+    private void saveBallPosition() {
+        Prefs.setBallPosition(this, ballParams.x - savedPositionInset, ballParams.y - savedPositionInset, ballEdge);
+    }
+
+    private void positionBall(int x, int y) {
+        // Clip inside a small on-screen window. Some devices clamp off-screen overlays.
+        ballParams.width = ballEdge == FloatingBallView.FREE ? ballSize : dp(20);
+        ballParams.x = ballEdge == FloatingBallView.LEFT ? 0
+                : ballEdge == FloatingBallView.RIGHT ? screenWidth - ballParams.width : clampX(x);
+        ballParams.y = clampY(y);
+        ballView.setEdge(ballEdge);
     }
 
     private void attachBall() {
         if (ballView == null || ballAttached || windowManager == null) {
             return;
         }
-        ballParams.x = clampX(ballParams.x);
-        ballParams.y = clampY(ballParams.y);
+        positionBall(ballParams.x, ballParams.y);
         try {
             windowManager.addView(ballView, ballParams);
             ballAttached = true;
@@ -627,8 +644,7 @@ public class CaptureService extends Service {
         if (ballView == null || !ballAttached) {
             return;
         }
-        ballParams.x = clampX(ballParams.x);
-        ballParams.y = clampY(ballParams.y);
+        positionBall(ballParams.x, ballParams.y);
         try {
             windowManager.updateViewLayout(ballView, ballParams);
         } catch (Exception ignored) {
@@ -692,7 +708,8 @@ public class CaptureService extends Service {
                 case MotionEvent.ACTION_DOWN:
                     downRawX = event.getRawX();
                     downRawY = event.getRawY();
-                    startX = ballParams.x;
+                    startX = ballEdge == FloatingBallView.FREE ? ballParams.x
+                            : Math.round(downRawX) - ballSize / 2;
                     startY = ballParams.y;
                     moved = false;
                     longFired = false;
@@ -714,15 +731,13 @@ public class CaptureService extends Service {
                         cancelHoldAnimator();
                     }
                     if (moved) {
-                        int nx = clampX(Math.round(startX + dx));
-                        int ny = clampY(Math.round(startY + dy));
-                        if (nx != ballParams.x || ny != ballParams.y) {
-                            ballParams.x = nx;
-                            ballParams.y = ny;
-                            try {
-                                windowManager.updateViewLayout(ballView, ballParams);
-                            } catch (Exception ignored) {
-                            }
+                        if (ballEdge != FloatingBallView.FREE && dx * ballEdge < -touchSlop) {
+                            ballEdge = FloatingBallView.FREE;
+                        }
+                        positionBall(Math.round(startX + dx), Math.round(startY + dy));
+                        try {
+                            windowManager.updateViewLayout(ballView, ballParams);
+                        } catch (Exception ignored) {
                         }
                     }
                     return true;
@@ -737,9 +752,7 @@ public class CaptureService extends Service {
                     }
                     if (moved) {
                         secondTapCandidate = false;
-                        sheetBallMoved = false;
-                        sheetBallSavedY = Integer.MIN_VALUE;
-                        Prefs.setBallPosition(CaptureService.this, ballParams.x, ballParams.y);
+                        finishDrag();
                         return true;
                     }
                     if (secondTapCandidate) {
@@ -755,15 +768,23 @@ public class CaptureService extends Service {
                         ballView.setPressedState(false);
                     }
                     cancelHoldAnimator();
-                    if (moved) {
-                        sheetBallMoved = false;
-                        sheetBallSavedY = Integer.MIN_VALUE;
-                        Prefs.setBallPosition(CaptureService.this, ballParams.x, ballParams.y);
-                    }
+                    if (moved) finishDrag();
                     return true;
                 default:
                     return false;
             }
+        }
+
+        private void finishDrag() {
+            sheetBallMoved = false;
+            sheetBallSavedY = Integer.MIN_VALUE;
+            if (ballEdge == FloatingBallView.FREE) {
+                int snap = dp(5);
+                if (ballParams.x <= snap) ballEdge = FloatingBallView.LEFT;
+                else if (ballParams.x + ballSize >= screenWidth - snap) ballEdge = FloatingBallView.RIGHT;
+                clampBallToScreen();
+            }
+            saveBallPosition();
         }
 
         private void startHoldAnimator() {

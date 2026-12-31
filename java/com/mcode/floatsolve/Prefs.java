@@ -19,6 +19,7 @@ public final class Prefs {
 
     private static final String K_BALL_X = "ball_x";
     private static final String K_BALL_Y = "ball_y";
+    private static final String K_BALL_EDGE = "ball_edge";
 
     private Prefs() {
     }
@@ -107,7 +108,11 @@ public final class Prefs {
         return raw(context).getInt(K_BALL_Y, fallback);
     }
 
-    public static void setBallPosition(Context context, int x, int y) {
-        raw(context).edit().putInt(K_BALL_X, x).putInt(K_BALL_Y, y).apply();
+    static int getBallEdge(Context context) {
+        return raw(context).getInt(K_BALL_EDGE, 0);
+    }
+
+    static void setBallPosition(Context context, int x, int y, int edge) {
+        raw(context).edit().putInt(K_BALL_X, x).putInt(K_BALL_Y, y).putInt(K_BALL_EDGE, edge).apply();
     }
 }
