@@ -43,6 +43,29 @@ class Demo(BaseHTTPRequestHandler):
         else:
             event({"choices": [{"delta": {"role": "assistant"}}]})
         pieces = ["**答案是 4。**", "\n\n把两个苹果和另外两个苹果放在一起，", "一共有四个苹果。"]
+        if text in ("five", "tools"):
+            def progress(phrase):
+                if anthropic:
+                    event({"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": phrase}})
+                else:
+                    event({"choices": [{"delta": {"reasoning_content": phrase}}]})
+                time.sleep(0.65)
+            for i, phrase in enumerate(["1. **分析请求**\n* **图片**：识别画面内容。",
+                                        "\n\n2. **识别核心内容**\n* 查看图标和布局。",
+                                        "\n\n3. **拆解图片细节**\n* 核对状态栏及应用名称。",
+                                        "\n\n4. **综合回答**\n* 归纳主要特征。",
+                                        "\n\n5. **调整语气和格式**\n* 简明说明图片内容。"]):
+                if text == "tools" and i in (2, 4):
+                    name = "read_image" if i == 2 else "recognize_text"
+                    if anthropic:
+                        event({"type": "content_block_start", "content_block": {"type": "server_tool_use", "name": name}})
+                    else:
+                        event({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_" + str(i),
+                                "function": {"name": name}}]}}]})
+                        event({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}}]})
+                    time.sleep(0.7)
+                progress(phrase)
+            pieces = ["这是一张**安卓手机的桌面截图**。", "上方是状态栏，下方排列着应用图标。"]
         if text in ("steps", "diagram"):
             for phrase in ["示例进度", "，读取图中标注。", "\n\n检查半径的标注", "是否与圆心对齐。",
                            "\n\n核对面积公式，", "将半径代入并注明单位。"]:
@@ -96,7 +119,7 @@ class Demo(BaseHTTPRequestHandler):
                 event({"choices": [{"delta": {"content": piece}}]})
             if text == "cut":
                 return
-            time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags") else 2.5)
+            time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags", "five", "tools") else 2.5)
         event({"type": "message_stop"} if anthropic else "[DONE]")
 
 

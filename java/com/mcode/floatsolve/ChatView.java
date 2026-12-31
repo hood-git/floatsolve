@@ -160,7 +160,7 @@ final class ChatView extends LinearLayout {
                 messages.addView(live, Ui.lp(MP, WC));
             }
             boolean partial = session.busy && rendered == session.turns.size() - 1;
-            progress.update(turn.thought, partial && turn.answer.trim().isEmpty());
+            progress.update(turn.steps, partial && turn.answer.trim().isEmpty());
             live.setVisibility(turn.answer.isEmpty() ? GONE : VISIBLE);
             live.update(turn.answer, partial);
             if (partial) break;

@@ -49,8 +49,10 @@ public final class ModelClient {
     private ModelClient() {
     }
 
+    enum Kind { THOUGHT, TOOL, ANSWER }
+
     interface Listener {
-        void onText(boolean thought, String text);
+        void onText(Kind kind, String text);
     }
 
     public static String solve(Prefs.ModelConfig cfg, List<Turn> turns, Bitmap image, Listener listener)
@@ -179,7 +181,8 @@ public final class ModelClient {
                     StringBuilder json = new StringBuilder(line);
                     while ((line = reader.readLine()) != null) json.append('\n').append(line);
                     String raw = json.toString();
-                    result.content(anthropic ? parseAnthropicResponse(raw, result) : parseOpenAiResponse(raw, result));
+                    if (anthropic) parseAnthropicResponse(raw, result);
+                    else parseOpenAiResponse(raw, result);
                     return result.finish();
                 }
                 if (line.startsWith("data:")) {
@@ -217,14 +220,11 @@ public final class ModelClient {
                         "text_delta".equals(delta.optString("type"))) {
                     piece = delta.optString("text", "");
                 } else if ("content_block_start".equals(type) && block != null &&
-                        "text".equals(block.optString("type"))) {
+                        !progressPart(block, result) && "text".equals(block.optString("type"))) {
                     piece = block.optString("text", "");
                 } else if ("content_block_delta".equals(type) && delta != null &&
                         "thinking_delta".equals(delta.optString("type"))) {
                     result.thought(delta.opt("thinking"));
-                } else if ("content_block_start".equals(type) && block != null &&
-                        "thinking".equals(block.optString("type"))) {
-                    result.thought(block.opt("thinking"));
                 }
             } else {
                 JSONArray choices = event.optJSONArray("choices");
@@ -232,21 +232,12 @@ public final class ModelClient {
                 if (first == null) return false;
                 JSONObject delta = first.optJSONObject("delta");
                 if (delta == null) delta = first.optJSONObject("message");
-                readThought(delta, result);
+                readProgress(delta, result);
                 Object content = delta == null ? first.opt("text") : delta.opt("content");
                 if (content instanceof String) piece = (String) content;
                 if (content instanceof JSONArray) {
                     JSONArray parts = (JSONArray) content;
-                    StringBuilder text = new StringBuilder();
-                    for (int i = 0; i < parts.length(); i++) {
-                        JSONObject part = parts.optJSONObject(i);
-                        if (part != null && !thoughtPart(part, result) && part.opt("text") instanceof String) {
-                            text.append(part.optString("text"));
-                        } else if (parts.opt(i) instanceof String) {
-                            text.append(parts.optString(i));
-                        }
-                    }
-                    piece = text.toString();
+                    readParts(parts, result, false, false);
                 }
                 done = !first.isNull("finish_reason") && !first.optString("finish_reason").isEmpty();
             }
@@ -254,6 +245,25 @@ public final class ModelClient {
             return done;
         } catch (JSONException e) {
             throw new ModelException("无法读取模型的流式回复。");
+        }
+    }
+
+    private static void readProgress(JSONObject message, ReplyStream result) {
+        if (message == null) return;
+        readThought(message, result);
+        JSONArray calls = message.optJSONArray("tool_calls");
+        if (calls == null) {
+            JSONObject function = message.optJSONObject("function_call");
+            if (function != null) result.tool(function.opt("name"), "0", false);
+            return;
+        }
+        // Argument deltas neither identify new actions nor belong in the chat history.
+        for (int i = 0; i < calls.length(); i++) {
+            JSONObject call = calls.optJSONObject(i);
+            if (call == null) continue;
+            JSONObject function = call.optJSONObject("function");
+            String index = Integer.toString(call.optInt("index", i));
+            result.tool((function == null ? call : function).opt("name"), index, false);
         }
     }
 
@@ -274,8 +284,12 @@ public final class ModelClient {
         }
     }
 
-    private static boolean thoughtPart(JSONObject part, ReplyStream result) {
+    private static boolean progressPart(JSONObject part, ReplyStream result) {
         String type = part.optString("type");
+        if ("tool_use".equals(type) || "server_tool_use".equals(type) || "tool_call".equals(type)) {
+            result.tool(part.opt("name"), null, "server_tool_use".equals(type));
+            return true;
+        }
         if ("thinking".equals(type) || "reasoning".equals(type) || "reasoning_text".equals(type)
                 || "reasoning_content".equals(type) || "summary_text".equals(type)) {
             if (!result.thought(part.opt("text"))) readThought(part, result);
@@ -376,7 +390,30 @@ public final class ModelClient {
         return body;
     }
 
-    private static String parseOpenAiResponse(String responseBody, ReplyStream result) throws ModelException {
+    // Consume blocks in wire order so progress cannot move ahead of an earlier answer.
+    private static void readParts(JSONArray parts, ReplyStream result, boolean anthropic, boolean separate)
+            throws ModelException {
+        boolean hadText = false;
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject block = parts.optJSONObject(i);
+            Object text = parts.opt(i);
+            if (block != null) {
+                if (progressPart(block, result)) continue;
+                String type = block.optString("type");
+                if ("error".equals(type)) {
+                    throw new ModelException(block.optString("error", block.optString("message", "模型返回错误")));
+                }
+                if (anthropic && !"text".equals(type)) continue;
+                text = block.opt("text");
+            }
+            if (!(text instanceof String) || ((String) text).isEmpty()) continue;
+            if (separate && hadText) result.content("\n");
+            result.content((String) text);
+            hadText = true;
+        }
+    }
+
+    private static void parseOpenAiResponse(String responseBody, ReplyStream result) throws ModelException {
         try {
             JSONObject root = new JSONObject(responseBody);
             JSONArray choices = root.optJSONArray("choices");
@@ -392,72 +429,29 @@ public final class ModelClient {
             if (message == null) {
                 String text = first.optString("text", "");
                 if (!text.isEmpty()) {
-                    return text;
+                    result.content(text);
+                    return;
                 }
                 throw new ModelException("模型响应格式异常：缺少 message。");
             }
-            readThought(message, result);
+            readProgress(message, result);
             Object content = message.opt("content");
-            if (content instanceof String) {
-                return (String) content;
-            }
-            if (content instanceof JSONArray) {
-                StringBuilder sb = new StringBuilder();
-                JSONArray parts = (JSONArray) content;
-                for (int i = 0; i < parts.length(); i++) {
-                    Object part = parts.opt(i);
-                    if (part instanceof JSONObject) {
-                        if (thoughtPart((JSONObject) part, result)) continue;
-                        String t = ((JSONObject) part).optString("text", "");
-                        if (!t.isEmpty()) {
-                            if (sb.length() > 0) {
-                                sb.append('\n');
-                            }
-                            sb.append(t);
-                        }
-                    } else if (part instanceof String) {
-                        sb.append((String) part);
-                    }
-                }
-                if (sb.length() > 0) {
-                    return sb.toString();
-                }
-            }
-            throw new ModelException("模型返回了空内容，请检查模型是否支持图片输入。");
+            if (content instanceof String) result.content((String) content);
+            if (content instanceof JSONArray) readParts((JSONArray) content, result, false, true);
         } catch (JSONException e) {
             throw new ModelException("解析模型响应失败：" + safeMessage(e)
                     + snippetSuffix(responseBody));
         }
     }
 
-    private static String parseAnthropicResponse(String responseBody, ReplyStream result) throws ModelException {
+    private static void parseAnthropicResponse(String responseBody, ReplyStream result) throws ModelException {
         try {
             JSONObject root = new JSONObject(responseBody);
             JSONArray content = root.optJSONArray("content");
             if (content == null) {
                 throw new ModelException("模型响应格式异常：缺少 content。");
             }
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < content.length(); i++) {
-                JSONObject block = content.optJSONObject(i);
-                if (block == null) {
-                    continue;
-                }
-                if (thoughtPart(block, result)) continue;
-                if ("text".equals(block.optString("type"))) {
-                    String t = block.optString("text", "");
-                    if (!t.isEmpty()) {
-                        if (sb.length() > 0) {
-                            sb.append('\n');
-                        }
-                        sb.append(t);
-                    }
-                } else if ("error".equals(block.optString("type"))) {
-                    String msg = block.optString("error", block.optString("message", "模型返回错误"));
-                    throw new ModelException(msg);
-                }
-            }
-            return sb.toString();
+            readParts(content, result, true, true);
         } catch (JSONException e) {
             throw new ModelException("解析模型响应失败：" + safeMessage(e)
                     + snippetSuffix(responseBody));
