@@ -1,6 +1,9 @@
 package com.mcode.floatsolve;
 
 public final class AppConfig {
+    static final int MIN_OUTPUT_TOKENS = 128;
+    static final int MAX_OUTPUT_TOKENS = 1_000_000;
+    static final int DEFAULT_OUTPUT_TOKENS = 2048;
     public static final String VERSION_NAME = BuildVersion.NAME;
     public static final int VERSION_CODE = BuildVersion.CODE;
     public static final String UPDATE_REPO = "hood-git/floatsolve";

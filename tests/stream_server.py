@@ -23,6 +23,18 @@ class Demo(BaseHTTPRequestHandler):
         if text == "error":
             self.send_error(503)
             return
+        if text == "route":
+            # Dedicated emulator fixtures. Never echo the credentials in the response or logs.
+            expected = {
+                "Vision-A": ("/v1/chat/completions", 2048, "Bearer sampleA", None),
+                "Vision-B": ("/v1/messages", 1_000_000, None, "sampleB"),
+            }
+            actual = (self.path, body.get("max_tokens"), self.headers.get("Authorization"),
+                      self.headers.get("x-api-key"))
+            if expected.get(body.get("model")) != actual:
+                self.send_error(400, "Unexpected profile")
+                return
+            print("profile OK", body["model"], body["max_tokens"], flush=True)
         if not body.get("stream") or text == "json":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -43,6 +55,8 @@ class Demo(BaseHTTPRequestHandler):
         else:
             event({"choices": [{"delta": {"role": "assistant"}}]})
         pieces = ["**答案是 4。**", "\n\n把两个苹果和另外两个苹果放在一起，", "一共有四个苹果。"]
+        if text == "route":
+            pieces = [body["model"], " · 最大输出 {:,} Token".format(body["max_tokens"])]
         if text in ("five", "tools"):
             def progress(phrase):
                 if anthropic:

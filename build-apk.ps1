@@ -1,6 +1,6 @@
 param(
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$VersionName = "1.2.6",
-    [ValidateRange(1,2100000000)][int]$VersionCode = 9,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$VersionName = "1.2.7",
+    [ValidateRange(1,2100000000)][int]$VersionCode = 10,
     [string]$OutputDir = ""
 )
 

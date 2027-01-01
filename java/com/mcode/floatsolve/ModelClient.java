@@ -509,13 +509,7 @@ public final class ModelClient {
     }
 
     private static int clampTokens(int tokens) {
-        if (tokens < 128) {
-            return 128;
-        }
-        if (tokens > 8192) {
-            return 8192;
-        }
-        return tokens;
+        return Math.max(AppConfig.MIN_OUTPUT_TOKENS, Math.min(AppConfig.MAX_OUTPUT_TOKENS, tokens));
     }
 
     private static String readAll(InputStream stream) throws IOException {

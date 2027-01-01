@@ -904,7 +904,9 @@ public class CaptureService extends Service {
 
             @Override public boolean dispatchKeyEvent(KeyEvent event) {
                 if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-                    if (event.getAction() == KeyEvent.ACTION_UP) hideSheet();
+                    if (event.getAction() == KeyEvent.ACTION_UP && (sheetChat == null || !sheetChat.closeProfiles())) {
+                        hideSheet();
+                    }
                     return true;
                 }
                 return super.dispatchKeyEvent(event);

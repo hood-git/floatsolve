@@ -22,7 +22,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -78,6 +77,14 @@ public class MainActivity extends Activity {
     private boolean startingProjection = false;
 
     // Model screen state.
+    private LinearLayout profileList, savedGroup, savedRows, editor, advanced;
+    private TextView expand;
+    private EditText labelField;
+    private Prefs.ModelConfig editing;
+    private Uri keyEndpoint;
+    private int testGeneration;
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener profileListener =
+            (p, key) -> { if (Prefs.PROFILE_REVISION.equals(key)) refreshProfiles(); };
     private String providerValue = "openai";
     private TextView providerOpenAi;
     private TextView providerAnthropic;
@@ -112,7 +119,8 @@ public class MainActivity extends Activity {
         }
 
         buildRoot();
-        populateModelForm();
+        refreshProfiles();
+        Prefs.raw(this).registerOnSharedPreferenceChangeListener(profileListener);
 
         CaptureService.setStateListener(new Runnable() {
             @Override
@@ -196,6 +204,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         ChatStore.get(this).unobserve(refreshHistory);
+        if (keyVisible) keyToggle.performClick();
         updates.pause();
         super.onPause();
     }
@@ -203,6 +212,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         closeChat();
+        Prefs.raw(this).unregisterOnSharedPreferenceChangeListener(profileListener);
         updates.close();
         CaptureService.setStateListener(null);
         if (mainHandler != null) {
@@ -416,7 +426,9 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (drawer.isOpen()) drawer.setOpen(false);
+        else if (currentTab == TAB_INDEX_MODEL && editing != null) leaveEditor();
         else if (currentTab == TAB_INDEX_CHAT) {
+            if (chat != null && chat.closeProfiles()) return;
             selectTab(TAB_INDEX_FLOAT);
             drawer.setOpen(true);
         }
@@ -427,6 +439,7 @@ public class MainActivity extends Activity {
 
     private void selectTab(int index) {
         drawer.setOpen(false);
+        if (editing != null && index != TAB_INDEX_MODEL) closeEditor();
         if (index == TAB_INDEX_MODEL && currentTab != index) fromSettings = currentTab == TAB_INDEX_SETTINGS;
         if (index != TAB_INDEX_MODEL || currentTab == TAB_INDEX_CHAT) {
             android.view.inputmethod.InputMethodManager keyboard = getSystemService(
@@ -561,7 +574,7 @@ public class MainActivity extends Activity {
         powerLabel.setText(on ? "关闭悬浮窗" : pending ? "取消开启" : "开启悬浮窗");
         power.setBackground(Ui.bg(on ? color(R.color.ink) : color(R.color.accent), 16, this));
         Prefs.ModelConfig config = Prefs.getModelConfig(this);
-        modelName.setText(config.isConfigured() ? config.model : "去配置");
+        modelName.setText(config.isConfigured() ? config.displayName() : "去配置");
     }
 
     private void onToggleOverlayOn() {
@@ -696,7 +709,10 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(16), dp(10), dp(16), dp(28));
+        page.setPadding(dp(16), dp(16), dp(16), dp(28));
+        buildProfileList(page);
+        editor = body;
+        body.setVisibility(View.GONE);
         page.addView(body, new LinearLayout.LayoutParams(MP, WC));
 
         // Provider card.
@@ -732,47 +748,16 @@ public class MainActivity extends Activity {
         providerCard.addView(providerHelp, helpLp);
         body.addView(providerCard, new LinearLayout.LayoutParams(MP, WC));
 
-        // Presets.
-        HorizontalScrollView presetScroll = new HorizontalScrollView(this);
-        presetScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout presetRow = new LinearLayout(this);
-        presetRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < PRESETS.length; i++) {
-            final String[] preset = PRESETS[i];
-            TextView chip = Ui.tv(this, preset[0], 12.5f, color(R.color.ink_soft), false);
-            chip.setBackground(Ui.stroke(0xFFFFFFFF, 16, color(R.color.border), 1, this));
-            chip.setPadding(dp(12), dp(7), dp(12), dp(7));
-            chip.setClickable(true);
-            chip.setFocusable(true);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    applyPreset(preset);
-                }
-            });
-            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(WC, WC);
-            chipLp.rightMargin = dp(8);
-            presetRow.addView(chip, chipLp);
-        }
-        presetScroll.addView(presetRow, new FrameLayout.LayoutParams(WC, WC));
-        LinearLayout.LayoutParams presetLp = new LinearLayout.LayoutParams(MP, WC);
-        presetLp.topMargin = dp(12);
-        body.addView(presetScroll, presetLp);
-
-        TextView presetHint = Ui.tv(this, "点选预设可填入地址和示例模型。",
-                12, color(R.color.muted), false);
-        LinearLayout.LayoutParams presetHintLp = new LinearLayout.LayoutParams(MP, WC);
-        presetHintLp.topMargin = dp(6);
-        presetHintLp.leftMargin = dp(2);
-        body.addView(presetHint, presetHintLp);
-
         // Form card.
         LinearLayout form = card();
         LinearLayout.LayoutParams formLp = new LinearLayout.LayoutParams(MP, WC);
         formLp.topMargin = dp(12);
         body.addView(form, formLp);
 
-        form.addView(fieldLabel("API 地址（Base URL）"));
+        form.addView(fieldLabel("配置名称（可选）"));
+        labelField = buildInput("留空则使用模型名称", InputType.TYPE_CLASS_TEXT, false);
+        addField(form, labelField);
+        form.addView(fieldLabelWithTop("API 地址（Base URL）", 14));
         baseField = buildInput("https://api.openai.com/v1",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, false);
         addField(form, baseField);
@@ -801,6 +786,9 @@ public class MainActivity extends Activity {
         keyLabelLp.topMargin = dp(14);
         form.addView(keyLabelRow, keyLabelLp);
         keyField = buildInput("sk-...（本地免鉴权服务可留空）", InputType.TYPE_CLASS_TEXT, true);
+        keyField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyField.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        keyField.setSaveEnabled(false);
         addField(form, keyField);
         form.addView(smallHelper("保存在本机，仅用于请求你设置的接口。"));
 
@@ -810,9 +798,9 @@ public class MainActivity extends Activity {
         modelExampleHint = smallHelper("");
         form.addView(modelExampleHint);
 
-        LinearLayout advanced = column();
+        advanced = column();
         advanced.setVisibility(View.GONE);
-        TextView expand = Ui.medium(this, "高级设置  ＋", 14, color(R.color.accent));
+        expand = Ui.medium(this, "高级设置  ＋", 14, color(R.color.accent));
         expand.setGravity(Gravity.CENTER_VERTICAL);
         action(expand, v -> {
             boolean show = advanced.getVisibility() != View.VISIBLE;
@@ -821,10 +809,16 @@ public class MainActivity extends Activity {
         });
         form.addView(expand, Ui.lp(MP, dp(48)));
         form.addView(advanced, Ui.lp(MP, WC));
-        advanced.addView(fieldLabelWithTop("最大输出 tokens", 14));
-        tokensField = buildInput("2048", InputType.TYPE_CLASS_NUMBER, false);
+        LinearLayout tokenLabel = row();
+        tokenLabel.addView(fieldLabel("最大输出 Token"), Ui.lp(0, WC, 1));
+        TextView max = Ui.medium(this, "设为 100 万", 13, color(R.color.accent));
+        max.setGravity(Gravity.CENTER);
+        action(max, v -> tokensField.setText(String.valueOf(AppConfig.MAX_OUTPUT_TOKENS)));
+        tokenLabel.addView(max, Ui.lp(dp(96), dp(42)));
+        advanced.addView(tokenLabel);
+        tokensField = buildInput(String.valueOf(AppConfig.DEFAULT_OUTPUT_TOKENS), InputType.TYPE_CLASS_NUMBER, false);
         addField(advanced, tokensField);
-        advanced.addView(smallHelper("范围 128–8192，默认 2048。"));
+        advanced.addView(smallHelper("可填 128–1,000,000，默认 2048。请按模型支持的输出上限填写，过高可能被接口拒绝。"));
 
         advanced.addView(fieldLabelWithTop("解题提示词（可选）", 14));
         promptField = buildInput("描述你希望的解题风格", InputType.TYPE_CLASS_TEXT
@@ -966,15 +960,146 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void populateModelForm() {
-        Prefs.ModelConfig cfg = Prefs.getModelConfig(this);
-        providerValue = "anthropic".equals(cfg.provider) ? "anthropic" : "openai";
+    private void buildProfileList(LinearLayout page) {
+        profileList = column();
+        page.addView(profileList, Ui.lp(MP, WC));
+        savedGroup = column();
+        profileList.addView(savedGroup, Ui.lp(MP, WC));
+        savedGroup.addView(Ui.tv(this, "已保存的配置", 16, color(R.color.ink), true));
+        savedGroup.addView(smallHelper("点选即可切换，主应用和悬浮窗从下一条消息开始使用。"));
+        savedRows = column();
+        savedRows.setBackground(Ui.bg(0xFFFFFFFF, 16, this));
+        savedRows.setPadding(dp(4), dp(4), dp(4), dp(4));
+        savedGroup.addView(savedRows, Ui.margins(Ui.lp(MP, WC), this, 0, 10, 0, 24));
+
+        profileList.addView(Ui.tv(this, "添加配置", 16, color(R.color.ink), true));
+        profileList.addView(smallHelper("选择厂商填入示例，也可以自定义接口。同一厂商可添加多个模型。"));
+        LinearLayout providers = column();
+        providers.setBackground(Ui.bg(0xFFFFFFFF, 16, this));
+        profileList.addView(providers, Ui.margins(Ui.lp(MP, WC), this, 0, 10, 0, 0));
+        for (int i = -1; i < PRESETS.length; i++) {
+            String[] preset = i < 0 ? null : PRESETS[i];
+            LinearLayout option = row();
+            option.setMinimumHeight(dp(54));
+            option.setPadding(dp(16), 0, dp(14), 0);
+            String label = preset == null ? "自定义接口" : preset[0];
+            TextView name = Ui.medium(this, label, 15, color(preset == null ? R.color.accent : R.color.ink));
+            option.addView(name, Ui.lp(0, WC, 1));
+            option.addView(icon(R.drawable.ic_chevron, color(R.color.muted), 18));
+            action(option, view -> newProfile(preset));
+            providers.addView(option);
+        }
+    }
+
+    private void refreshProfiles() {
+        int count = ProfileRows.fill(savedRows, this::manageProfile, () -> {});
+        savedGroup.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+        refreshFloatUi();
+    }
+
+    private void manageProfile(Prefs.ModelConfig cfg) {
+        new AlertDialog.Builder(this).setTitle(cfg.displayName())
+                .setItems(new String[]{"编辑配置", "复制为新配置", "删除配置"}, (dialog, choice) -> {
+                    if (choice == 2) {
+                        confirmDeleteProfile(cfg);
+                    } else {
+                        Prefs.ModelConfig item = cfg;
+                        if (choice == 1) {
+                            // Fetch a fresh snapshot so cancelling a copy cannot alter the original row.
+                            for (Prefs.ModelConfig saved : Prefs.profiles(this)) {
+                                if (saved.id.equals(cfg.id)) {
+                                    saved.id = "";
+                                    saved.label = saved.displayName() + " 副本";
+                                    item = saved;
+                                    break;
+                                }
+                            }
+                        }
+                        editProfile(item);
+                    }
+                }).show();
+    }
+
+    private void confirmDeleteProfile(Prefs.ModelConfig cfg) {
+        String note = "将从本机移除「" + cfg.displayName() + "」及其密钥，保留历史对话。";
+        if (cfg.id.equals(Prefs.getModelConfig(this).id)) {
+            for (Prefs.ModelConfig other : Prefs.profiles(this)) {
+                if (!other.id.equals(cfg.id)) {
+                    note += "\n\n删除后将使用「" + other.displayName() + "」。";
+                    break;
+                }
+            }
+        }
+        new AlertDialog.Builder(this).setTitle("删除配置？").setMessage(note)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) -> Prefs.deleteModel(this, cfg.id)).show();
+    }
+
+    private void newProfile(String[] preset) {
+        Prefs.ModelConfig cfg = new Prefs.ModelConfig();
+        cfg.label = preset == null ? "" : preset[0];
+        cfg.provider = preset == null ? "openai" : preset[1];
+        cfg.baseUrl = preset == null ? "" : preset[2];
+        cfg.model = preset == null ? "" : preset[3];
+        cfg.apiKey = "";
+        cfg.maxTokens = AppConfig.DEFAULT_OUTPUT_TOKENS;
+        cfg.systemPrompt = AppConfig.DEFAULT_SYSTEM_PROMPT;
+        editProfile(cfg);
+    }
+
+    private void editProfile(Prefs.ModelConfig cfg) {
+        editing = cfg;
+        keyEndpoint = Uri.parse(cfg.baseUrl);
+        profileList.setVisibility(View.GONE);
+        editor.setVisibility(View.VISIBLE);
+        title.setText(cfg.id.isEmpty() ? "添加配置" : "编辑配置");
+        saveButton.setText(cfg.id.isEmpty() ? "保存并使用" : "保存修改");
+        if (keyVisible) keyToggle.performClick();
+        if (advanced.getVisibility() == View.VISIBLE) expand.performClick();
+        modelStatusView.setVisibility(View.GONE);
+        labelField.setText(cfg.label);
+        providerValue = cfg.provider;
         baseField.setText(cfg.baseUrl);
         keyField.setText(cfg.apiKey);
+        keyField.setError(null);
+        tokensField.setError(null);
         modelField.setText(cfg.model);
         tokensField.setText(String.valueOf(cfg.maxTokens));
         promptField.setText(cfg.systemPrompt);
         updateProviderUi();
+        modelScreen.scrollTo(0, 0);
+    }
+
+    private void closeEditor() {
+        editing = null;
+        ++testGeneration;
+        testingConnection = false;
+        testButton.setEnabled(true);
+        testButton.setText("测试连接");
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(modelScreen.getWindowToken(), 0);
+        if (keyVisible) keyToggle.performClick();
+        keyField.setText("");
+        editor.clearFocus();
+        editor.setVisibility(View.GONE);
+        profileList.setVisibility(View.VISIBLE);
+        title.setText("模型配置");
+        modelScreen.scrollTo(0, 0);
+    }
+
+    private void leaveEditor() {
+        if (editing.label.equals(labelField.getText().toString()) &&
+                editing.provider.equals(providerValue) && editing.baseUrl.equals(baseField.getText().toString()) &&
+                editing.model.equals(modelField.getText().toString()) && editing.apiKey.equals(keyField.getText().toString()) &&
+                editing.systemPrompt.equals(promptField.getText().toString()) &&
+                String.valueOf(editing.maxTokens).equals(tokensField.getText().toString())) {
+            closeEditor();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("保存这次修改？")
+                .setNeutralButton("放弃修改", (d, w) -> closeEditor())
+                .setNegativeButton("继续编辑", null)
+                .setPositiveButton("保存", (d, w) -> saveModelConfigFromForm()).show();
     }
 
     private void chooseProvider(String provider) {
@@ -983,9 +1108,9 @@ public class MainActivity extends Activity {
         }
         String currentBase = baseField.getText().toString().trim();
         providerValue = provider;
-        if (currentBase.isEmpty()
-                || currentBase.equals(AppConfig.DEFAULT_OPENAI_BASE)
+        if (currentBase.equals(AppConfig.DEFAULT_OPENAI_BASE)
                 || currentBase.equals(AppConfig.DEFAULT_ANTHROPIC_BASE)) {
+            keyField.setText("");
             baseField.setText("anthropic".equals(provider)
                     ? AppConfig.DEFAULT_ANTHROPIC_BASE : AppConfig.DEFAULT_OPENAI_BASE);
         }
@@ -1012,17 +1137,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void applyPreset(String[] preset) {
-        providerValue = preset[1];
-        baseField.setText(preset[2]);
-        modelField.setText(preset[3]);
-        updateProviderUi();
-        setModelStatus("已填入预设“" + preset[0] + "”，请补全 API Key 后保存，模型名称可按实际账号修改。", 0);
-        toast("已填入预设：" + preset[0]);
-    }
-
     private void showModelHelpDialog() {
-        String message = "OpenAI 兼容：适用于 OpenAI、通义千问、智谱、硅基流动等提供 /chat/completions 的服务。"
+        String message = "点选已保存的配置即可切换。点右侧更多按钮可编辑、复制或删除。需要多个模型时，可重复选择同一厂商。\n\n"
+                + "OpenAI 兼容：适用于 OpenAI、通义千问、智谱、硅基流动等提供 /chat/completions 的服务。"
                 + "Base URL 通常以 /v1 或服务商指定的版本路径结尾。\n\n"
                 + "Anthropic：调用 /v1/messages。Base URL 填 https://api.anthropic.com。\n\n"
                 + "必须选择支持图片理解（Vision）的模型，例如 gpt-4o-mini、qwen-vl-max、glm-4v-plus、Claude 多模态模型等。"
@@ -1038,8 +1155,10 @@ public class MainActivity extends Activity {
 
     private Prefs.ModelConfig readModelConfigFromForm() {
         String base = baseField.getText().toString().trim();
-        if (!(base.startsWith("http://") || base.startsWith("https://"))) {
-            setModelStatus("API 地址需以 http:// 或 https:// 开头。", 2);
+        Uri address = Uri.parse(base);
+        if (!(base.startsWith("http://") || base.startsWith("https://")) || address.getHost() == null
+                || address.getHost().isEmpty() || address.getUserInfo() != null || base.matches(".*\\s.*")) {
+            setModelStatus("请填写完整的 http:// 或 https:// 接口地址。", 2);
             baseField.requestFocus();
             return null;
         }
@@ -1055,9 +1174,11 @@ public class MainActivity extends Activity {
         } catch (NumberFormatException e) {
             tokens = -1;
         }
-        if (tokens < 128 || tokens > 8192) {
-            setModelStatus("最大输出 tokens 需为 128–8192 之间的整数。", 2);
-            if (((View) tokensField.getParent()).getVisibility() == View.VISIBLE) tokensField.requestFocus();
+        if (tokens < AppConfig.MIN_OUTPUT_TOKENS || tokens > AppConfig.MAX_OUTPUT_TOKENS) {
+            if (advanced.getVisibility() != View.VISIBLE) expand.performClick();
+            setModelStatus("最大输出 Token 需为 128–1,000,000 之间的整数。", 2);
+            tokensField.setError("请输入 128 到 1,000,000 之间的整数");
+            tokensField.requestFocus();
             return null;
         }
         String prompt = promptField.getText().toString().trim();
@@ -1065,9 +1186,20 @@ public class MainActivity extends Activity {
             prompt = AppConfig.DEFAULT_SYSTEM_PROMPT;
         }
         Prefs.ModelConfig cfg = new Prefs.ModelConfig();
+        cfg.id = editing.id;
+        cfg.label = labelField.getText().toString().trim();
         cfg.provider = "anthropic".equals(providerValue) ? "anthropic" : "openai";
         cfg.baseUrl = base;
         cfg.apiKey = keyField.getText().toString().trim();
+        if (!cfg.apiKey.isEmpty() && cfg.apiKey.equals(editing.apiKey)
+                && (!address.getScheme().equalsIgnoreCase(keyEndpoint.getScheme())
+                || !address.getAuthority().equalsIgnoreCase(keyEndpoint.getAuthority()))) {
+            keyField.setText("");
+            keyEndpoint = address;
+            keyField.setError("接口地址已变更，请重新填写对应密钥");
+            keyField.requestFocus();
+            return null;
+        }
         cfg.model = model;
         cfg.maxTokens = tokens;
         cfg.systemPrompt = prompt;
@@ -1079,10 +1211,12 @@ public class MainActivity extends Activity {
         if (cfg == null) {
             return;
         }
-        Prefs.saveModelConfig(this, cfg);
-        setModelStatus("已保存配置，悬浮窗解题将使用该模型。", 1);
-        refreshFloatUi();
-        toast("模型配置已保存");
+        if (!Prefs.saveModelConfig(this, cfg)) {
+            setModelStatus("该配置已被删除，请重新添加。", 2);
+            return;
+        }
+        closeEditor();
+        toast("已保存 " + cfg.displayName());
     }
 
     private void testModelConnection() {
@@ -1093,6 +1227,7 @@ public class MainActivity extends Activity {
         if (cfg == null) {
             return;
         }
+        final int generation = ++testGeneration;
         testingConnection = true;
         testButton.setEnabled(false);
         testButton.setText("测试中…");
@@ -1105,6 +1240,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (isDestroyed() || generation != testGeneration) return;
                             testingConnection = false;
                             testButton.setEnabled(true);
                             testButton.setText("测试连接");
@@ -1119,6 +1255,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (isDestroyed() || generation != testGeneration) return;
                             testingConnection = false;
                             testButton.setEnabled(true);
                             testButton.setText("测试连接");
@@ -1129,6 +1266,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (isDestroyed() || generation != testGeneration) return;
                             testingConnection = false;
                             testButton.setEnabled(true);
                             testButton.setText("测试连接");
