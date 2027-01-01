@@ -7,7 +7,9 @@ import android.graphics.Bitmap;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -45,7 +47,7 @@ final class ChatView extends LinearLayout {
         this.configure = configure;
         setOrientation(VERTICAL);
         setPadding(dp(14), 0, dp(14), dp(12));
-        scroll = new ScrollView(c);
+        scroll = new ConversationScroll(c);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         messages = new LinearLayout(c);
@@ -196,6 +198,43 @@ final class ChatView extends LinearLayout {
         following = true;
         session.send(question, image, cfg);
         onSend.run();
+    }
+
+    // A WebView may scroll a code block even though the document itself fits the screen.
+    // Decide before ScrollView sees any vertical drift and cancels the child's gesture.
+    private final class ConversationScroll extends ScrollView {
+        private final int slop;
+        private float startX, startY;
+        private boolean horizontal, decided;
+
+        ConversationScroll(Context context) {
+            super(context);
+            slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    startX = event.getX();
+                    startY = event.getY();
+                    horizontal = decided = false;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!decided) {
+                        float dx = Math.abs(event.getX() - startX);
+                        float dy = Math.abs(event.getY() - startY);
+                        if (Math.max(dx, dy) > slop) {
+                            decided = true;
+                            horizontal = dx > dy;
+                            // Let the reader stay on this line as more code arrives.
+                            if (horizontal && live != null && canScrollVertically(-1)) following = false;
+                        }
+                    }
+                    if (horizontal) return false;
+                    break;
+            }
+            return super.onInterceptTouchEvent(event);
+        }
     }
 
     private void scrollIfNeeded() {

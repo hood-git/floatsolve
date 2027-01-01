@@ -86,23 +86,33 @@ const CodeCards = (() => {
         pre.textContent = source;
     }
 
+    // Keep the scroll container attached while more tokens arrive.
+    function update(box, part) {
+        const lang = language(part.language, part.value);
+        const title = box.querySelector('.code-head span');
+        title.textContent = Object.prototype.hasOwnProperty.call(names, lang) ? names[lang] :
+            (/^[a-z0-9+#.-]{1,20}$/.test(lang) ? lang : '代码');
+        const pre = box.querySelector('pre');
+        const tokens = document.createDocumentFragment();
+        highlight(tokens, part.value, lang);
+        pre.textContent = '';
+        pre.appendChild(tokens);
+    }
+
     function build(part) {
-        const source = part.value;
-        const lang = language(part.language, source);
         const box = document.createElement('section');
         box.className = 'code-card';
         const head = document.createElement('div');
         head.className = 'code-head';
         const title = document.createElement('span');
-        title.textContent = Object.prototype.hasOwnProperty.call(names, lang) ? names[lang] :
-            (/^[a-z0-9+#.-]{1,20}$/.test(lang) ? lang : '代码');
+        const pre = document.createElement('pre');
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = '复制代码';
         let reset;
         button.onclick = event => {
             if (!event.isTrusted) return;
-            const ok = window.CodeClipboard && window.CodeClipboard.copy(source);
+            const ok = window.CodeClipboard && window.CodeClipboard.copy(pre.textContent);
             button.textContent = ok ? '已复制' : '复制失败';
             clearTimeout(reset);
             reset = setTimeout(() => { button.textContent = '复制代码'; }, 1800);
@@ -110,11 +120,10 @@ const CodeCards = (() => {
         head.appendChild(title);
         head.appendChild(button);
         box.appendChild(head);
-        const pre = document.createElement('pre');
-        highlight(pre, source, lang);
         box.appendChild(pre);
+        update(box, part);
         return box;
     }
-    return {prepare, language, build};
+    return {prepare, language, build, update};
 })();
 if (typeof module !== 'undefined') module.exports = CodeCards;

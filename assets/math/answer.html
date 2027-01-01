@@ -30,6 +30,10 @@ code { border-radius: 5px; padding: 1px 4px; color: #293549; }
     content: ''; display: inline-block; width: 9px; height: 10px; border: 1.4px solid;
     border-radius: 2px; box-shadow: -3px -3px #f4f5f7, -4px -4px 0 0 currentColor;
 }
+.code-card pre, .table-scroll, .wide {
+    touch-action: pan-x pinch-zoom;
+    overscroll-behavior-x: contain;
+}
 .code-card pre {
     background: transparent; margin: 0; padding: 4px 14px 15px; white-space: pre;
     overflow-x: auto; overflow-wrap: normal; tab-size: 4; font: 14px/1.6 monospace;

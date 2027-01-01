@@ -245,7 +245,7 @@ function buildTable(part, next) {
             const cell = document.createElement(i === 0 ? 'th' : 'td');
             if (!i) cell.scope = 'col';
             cell.style.textAlign = part.align[j];
-            renderParts(parts, cell, next, true);
+            renderParts(parts, node => cell.appendChild(node), next, true);
             row.appendChild(cell);
         });
     });
@@ -258,14 +258,28 @@ let rendered = [];
 function renderAnswer(source, streaming) {
     const next = [];
     const root = document.getElementById('answer');
-    const fragment = document.createDocumentFragment();
-    const offsets = Array.from(root.querySelectorAll('.table-scroll,.code-card pre'), el => el.scrollLeft);
+    const nodes = [];
+    const offsets = Array.from(root.querySelectorAll('.table-scroll'), el => el.scrollLeft);
     const parts = tokenize(source.replace(/\r\n?/g, '\n'), streaming);
-    renderParts(CodeCards.prepare(withTables(parts, streaming)), fragment, next);
+    renderParts(CodeCards.prepare(withTables(parts, streaming)), node => nodes.push(node), next);
     rendered = next;
-    root.textContent = '';
-    root.appendChild(fragment);
-    root.querySelectorAll('.table-scroll,.code-card pre').forEach((el, i) => {
+    // Removing and reinserting a scroller cancels Android's drag and fling even when
+    // scrollLeft is restored. Patch around reused nodes without moving them.
+    let cursor = root.firstChild;
+    for (const node of nodes) {
+        if (node.parentNode === root) {
+            while (cursor && cursor !== node) cursor = removeAndAdvance(cursor);
+            cursor = node.nextSibling;
+        } else if (cursor && !node.className && (node.nodeType === 3 ||
+                node.localName === 'span' || node.localName === 'strong' || node.localName === 'code') &&
+                cursor.isEqualNode(node)) {
+            cursor = cursor.nextSibling;
+        } else {
+            root.insertBefore(node, cursor);
+        }
+    }
+    while (cursor) cursor = removeAndAdvance(cursor);
+    root.querySelectorAll('.table-scroll').forEach((el, i) => {
         if (offsets[i]) el.scrollLeft = offsets[i];
     });
     fitMath();
@@ -273,13 +287,19 @@ function renderAnswer(source, streaming) {
     return true;
 }
 
-function renderParts(parts, fragment, next, inCell = false) {
+function removeAndAdvance(node) {
+    const next = node.nextSibling;
+    node.remove();
+    return next;
+}
+
+function renderParts(parts, append, next, inCell = false) {
     let bold = false;
     function addText(text) {
         const lines = text.split('\n');
         lines.forEach((line, i) => {
             if (i) {
-                fragment.appendChild(document.createTextNode('\n'));
+                append(document.createTextNode('\n'));
                 bold = false;
             }
             const heading = /^(#{1,6})\s+/.exec(line);
@@ -292,7 +312,7 @@ function renderParts(parts, fragment, next, inCell = false) {
                     const span = document.createElement(bold || heading ? 'strong' : 'span');
                     if (heading) span.className = 'heading';
                     span.textContent = chunk;
-                    fragment.appendChild(span);
+                    append(span);
                 }
             }
         });
@@ -300,7 +320,7 @@ function renderParts(parts, fragment, next, inCell = false) {
     for (let i = 0; i < parts.length; ++i) {
         const part = parts[i];
         if (part.type === 'table') {
-            fragment.appendChild(buildTable(part, next));
+            append(buildTable(part, next));
             bold = false;
             continue;
         }
@@ -326,7 +346,7 @@ function renderParts(parts, fragment, next, inCell = false) {
             } else {
                 node.textContent = part.value;
             }
-            fragment.appendChild(node);
+            append(node);
             continue;
         }
         const display = part.type === 'block';
@@ -334,13 +354,19 @@ function renderParts(parts, fragment, next, inCell = false) {
         if (previous && previous.type === part.type && previous.value === part.value &&
                 previous.language === part.language) {
             next.push(previous);
-            fragment.appendChild(previous.node);
+            append(previous.node);
+            continue;
+        }
+        if (part.type === 'pre' && previous && previous.type === 'pre') {
+            CodeCards.update(previous.node, part);
+            next.push({...part, node:previous.node});
+            append(previous.node);
             continue;
         }
         if (part.type === 'pre' || part.type === 'svg') {
             const node = part.type === 'pre' ? CodeCards.build(part) : svgPreview(part.value);
             next.push({type:part.type, value:part.value, language:part.language, node});
-            fragment.appendChild(node);
+            append(node);
             continue;
         }
         const holder = document.createElement(display ? 'div' : 'span');
@@ -359,7 +385,7 @@ function renderParts(parts, fragment, next, inCell = false) {
             holder.textContent = part.value;
         }
         next.push({type: part.type, value: part.value, node: holder});
-        fragment.appendChild(holder);
+        append(holder);
     }
 }
 

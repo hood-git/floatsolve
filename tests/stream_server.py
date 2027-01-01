@@ -99,6 +99,12 @@ class Demo(BaseHTTPRequestHandler):
                 ' = 10;\nprintf("a = %d\\n", a);\n',
                 "```\n\n| 模式 | 含义 |\n| --- | --- |\n| `INPUT` | 读取电平 |\n| `OUTPUT` | 输出电平 |"
             ]
+        if text in ("swipe", "swipelive"):
+            lines = [f"const int pin{i:02} = digitalRead(KEY_{i:02});     // 按键 {i:02} 的输入状态，保存本次读取值供下一次检测使用\n"
+                     for i in range(1, 65)]
+            pieces = ["横向滑动测试\n\n```arduino\n" + "".join(lines[:40])]
+            pieces += lines[40:] if text == "swipelive" else ["".join(lines[40:])]
+            pieces.append("```\n\n测试结束。")
         if text == "python":
             pieces = ["```python\n", "def describe(pin):\n", "    # 保留缩进\n",
                       '    print("Current pin configuration and selected mode for the connected LED:", pin)\n',
@@ -164,6 +170,9 @@ class Demo(BaseHTTPRequestHandler):
                 event({"choices": [{"delta": {"content": piece}}]})
             if text == "cut":
                 return
+            if text in ("swipe", "swipelive"):
+                time.sleep(0.25 if text == "swipelive" else 0.05)
+                continue
             time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags", "five", "tools", "table", "grid", "code", "python") else 2.5)
         event({"type": "message_stop"} if anthropic else "[DONE]")
 
