@@ -136,12 +136,137 @@ function tokenize(source, streaming) {
     return parts;
 }
 
+// Only text tokens can delimit rows or columns. Pipes inside code, TeX and SVG
+// stay in the original token, including when an answer is still streaming.
+function tableRow(line) {
+    const cells = [[]];
+    function add(part) {
+        cells[cells.length - 1].push(part);
+    }
+    for (const part of line) {
+        if (part.type === 'pre' || part.type === 'svg') return null;
+        if (part.type !== 'text') {
+            add(part);
+            continue;
+        }
+        let value = '';
+        for (let i = 0; i < part.value.length; i++) {
+            const ch = part.value[i];
+            if (ch === '\\' && part.value[i + 1] === '|') {
+                value += '|';
+                i++;
+            } else if (ch === '|') {
+                if (value) add({type:'text', value});
+                value = '';
+                cells.push([]);
+            } else {
+                value += ch;
+            }
+        }
+        if (value) add({type:'text', value});
+    }
+    if (cells.length === 1) return null;
+    const empty = cell => cell.every(p => p.type === 'text' && !p.value.trim());
+    if (empty(cells[0])) cells.shift();
+    if (cells.length && empty(cells[cells.length - 1])) cells.pop();
+    return cells.length ? cells : null;
+}
+
+function withTables(parts, streaming) {
+    if (!parts.some(p => p.type === 'text' && p.value.includes('|'))) return parts;
+    const lines = [[]];
+    for (const part of parts) {
+        if (part.type !== 'text') {
+            lines[lines.length - 1].push(part);
+            continue;
+        }
+        part.value.split('\n').forEach((value, i) => {
+            if (i) lines.push([]);
+            if (value) lines[lines.length - 1].push({type:'text', value});
+        });
+    }
+    const out = [];
+    function text(value) {
+        const last = out[out.length - 1];
+        if (last && last.type === 'text') last.value += value;
+        else out.push({type:'text', value});
+    }
+    for (let i = 0; i < lines.length; i++) {
+        if (i) text('\n');
+        const next = lines[i + 1];
+        const rule = next && next.length === 1 && next[0].type === 'text' &&
+            /^[ \t:|-]+$/.test(next[0].value) && tableRow(next);
+        const header = rule && tableRow(lines[i]);
+        // A divider can arrive in multiple chunks. Keep the unfinished markup out of view.
+        if (streaming && header && i + 2 === lines.length && header.length > rule.length &&
+                next[0].value.includes('-')) break;
+        if (!header || header.length !== rule.length ||
+                !rule.every(c => c.length === 1 && /^:?-+:?$/.test(c[0].value.trim()))) {
+            for (const part of lines[i]) {
+                if (part.type === 'text') text(part.value);
+                else out.push(part);
+            }
+            continue;
+        }
+        const align = rule.map(cell => {
+            const mark = cell[0].value.trim();
+            return mark.endsWith(':') ? (mark.startsWith(':') ? 'center' : 'right') : 'left';
+        });
+        const rows = [header];
+        i++;
+        while (i + 1 < lines.length) {
+            const cells = tableRow(lines[i + 1]);
+            if (!cells || cells.length > header.length) break;
+            while (cells.length < header.length) cells.push([]);
+            rows.push(cells);
+            i++;
+        }
+        out.push({type:'table', align, rows});
+    }
+    return out;
+}
+
+function buildTable(part, next) {
+    const wrap = document.createElement('div');
+    wrap.className = 'table-scroll';
+    const table = document.createElement('table');
+    const head = table.createTHead();
+    const body = table.createTBody();
+    part.rows.forEach((cells, i) => {
+        const row = (i === 0 ? head : body).insertRow();
+        cells.forEach((parts, j) => {
+            const cell = document.createElement(i === 0 ? 'th' : 'td');
+            if (!i) cell.scope = 'col';
+            cell.style.textAlign = part.align[j];
+            renderParts(parts, cell, next, true);
+            row.appendChild(cell);
+        });
+    });
+    wrap.appendChild(table);
+    return wrap;
+}
+
 // Reuse completed formulas across streamed updates so each TeX expression is parsed once.
 let rendered = [];
 function renderAnswer(source, streaming) {
     const next = [];
     const root = document.getElementById('answer');
     const fragment = document.createDocumentFragment();
+    const offsets = Array.from(root.querySelectorAll('.table-scroll'), el => el.scrollLeft);
+    const parts = tokenize(source.replace(/\r\n?/g, '\n'), streaming);
+    renderParts(withTables(parts, streaming), fragment, next);
+    rendered = next;
+    root.textContent = '';
+    root.appendChild(fragment);
+    root.querySelectorAll('.table-scroll').forEach((el, i) => {
+        if (offsets[i]) el.scrollLeft = offsets[i];
+    });
+    fitMath();
+    document.fonts.ready.then(fitMath);
+    return true;
+}
+
+function renderParts(parts, fragment, next, inCell = false) {
     let bold = false;
     function addText(text) {
         const lines = text.split('\n');
@@ -165,19 +290,35 @@ function renderAnswer(source, streaming) {
             }
         });
     }
-    const parts = tokenize(source.replace(/\r\n?/g, '\n'), streaming);
     for (let i = 0; i < parts.length; ++i) {
         const part = parts[i];
+        if (part.type === 'table') {
+            fragment.appendChild(buildTable(part, next));
+            bold = false;
+            continue;
+        }
         if (part.type === 'text') {
             let text = part.value;
-            if (i && ['block', 'svg'].includes(parts[i - 1].type)) text = text.replace(/^\s*\n/, '');
-            if (i + 1 < parts.length && ['block', 'svg'].includes(parts[i + 1].type)) text = text.replace(/\n\s*$/, '');
+            if (i && ['block', 'svg', 'table'].includes(parts[i - 1].type)) text = text.replace(/^\s*\n/, '');
+            if (i + 1 < parts.length && ['block', 'svg', 'table'].includes(parts[i + 1].type)) text = text.replace(/\n\s*$/, '');
             addText(text);
             continue;
         }
         if (part.type === 'code' || part.type === 'pre' || part.type === 'pending') {
             const node = document.createElement(part.type === 'pending' ? 'span' : part.type);
-            node.textContent = part.value;
+            if (inCell && part.type === 'code') {
+                // Prefer wrapping long identifiers at underscores without changing copied text.
+                const words = part.value.replace(/\\\|/g, '|').split('_');
+                words.forEach((word, index) => {
+                    if (index) {
+                        node.appendChild(document.createTextNode('_'));
+                        node.appendChild(document.createElement('wbr'));
+                    }
+                    node.appendChild(document.createTextNode(word));
+                });
+            } else {
+                node.textContent = part.value;
+            }
             fragment.appendChild(node);
             continue;
         }
@@ -212,12 +353,6 @@ function renderAnswer(source, streaming) {
         next.push({type: part.type, value: part.value, node: holder});
         fragment.appendChild(holder);
     }
-    rendered = next;
-    root.textContent = '';
-    root.appendChild(fragment);
-    fitMath();
-    document.fonts.ready.then(fitMath);
-    return true;
 }
 
 function fitMath() {
@@ -237,4 +372,4 @@ function fitMath() {
 }
 
 if (typeof window !== 'undefined') window.addEventListener('resize', fitMath);
-if (typeof module !== 'undefined') module.exports = {tokenize};
+if (typeof module !== 'undefined') module.exports = {tokenize, withTables};

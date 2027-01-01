@@ -7,11 +7,22 @@
 <link rel="stylesheet" href="katex.min.css">
 <style>
 html, body { margin: 0; padding: 0; background: transparent; color: #172033; }
-body { font: 16px/1.54 sans-serif; overflow-wrap: anywhere; white-space: pre-wrap; }
-#answer { padding: 1px 0 3px; }
+body { font: 16px/1.54 sans-serif; overflow-wrap: anywhere; }
+#answer { padding: 1px 0 3px; white-space: pre-wrap; }
 .heading { font-size: 1.08em; }
 code, pre { background: #f2f4f7; font: .89em/1.55 monospace; white-space: pre-wrap; }
 pre { padding: .5em; border-radius: .35em; }
+.table-scroll {
+    max-width: 100%; overflow-x: auto; margin: .85em 0;
+    border: 1px solid #dce2ea; border-radius: 10px; white-space: normal;
+}
+table { width: 100%; border-spacing: 0; font-size: 14px; line-height: 1.5; }
+th, td { padding: 9px 8px; min-width: 4em; vertical-align: top; }
+th { font-weight: 600; color: #33435d; background: #edf2f9; word-break: keep-all; overflow-wrap: normal; }
+td { border-top: 1px solid #e0e5ec; }
+td + td, th + th { border-left: 1px solid #e0e5ec; }
+tbody tr:nth-child(even) { background: #f8fafd; }
+td code, th code { color: #28486e; font-size: .9em; white-space: pre-wrap; }
 .diagram { margin: .6em 0; white-space: normal; }
 .diagram img { display: block; margin: 0 auto; width: auto; height: auto; max-width: 100%; max-height: 540px; }
 .formula { display: block; margin: .65em 0; text-align: center; padding: .15em 0; }

@@ -77,6 +77,25 @@ class Demo(BaseHTTPRequestHandler):
             pieces = ["半径为 2 厘米，", "面积为 " + r"\(4\pi\)" + " 平方厘米。"]
         if text == "tags":
             pieces = ["<thi", "nk>示例进度", "，检查单位。</th", "ink>完成。"]
+        if text == "table":
+            pieces = [
+                "在 ESP32（Arduino 编程框架）中，引脚模式通过 `pinMode(引脚, 模式);` 设置。常见模式如下。\n\n",
+                "| 模式常量 | 中文含义 | 电平/电气特性 | 典型用途 |\n| :--- | :---",
+                " | :--- | :--- |\n| `OUTPUT` | 普通输出 | 可主动输出高电平（3.3V）或低电平（0V），",
+                "驱动能力有限。 | 点灯、输出数字信号 |\n",
+                "| `INPUT` | 普通输入（浮空） | 高阻态，只读取外部电平。 | 读取传感器信号 |\n",
+                "| `INPUT_PULLUP` | 上拉输入 | 启用内部上拉电阻。 | 读取按键 |\n\n",
+                "示例：`pinMode(LED_PIN, OUTPUT);`"
+            ]
+        if text == "grid":
+            pieces = [
+                "**示例**\n\n项目 | 值 | 备注\n:--- | :---: | ---:\n",
+                "电压 | $U=IR$ | **伏特**\n表达式 | `a | b` | A\\|B\n\n",
+                "编号 | 第一列 | 第二列 | 第三列 | 第四列 | 第五列 | 第六列 | 第七列\n",
+                "--- | --- | --- | --- | --- | --- | --- | ---\n",
+                "数据 | 1 | 2 | 3 | 4 | 5 | 6 | 7\n\n",
+                "```text\n| a | b |\n| --- | --- |\n```"
+            ]
         if text == "math":
             pieces = [
                 "放大电路的**性能指标**\n\n\\[\nA_v = \\fra",
@@ -119,7 +138,7 @@ class Demo(BaseHTTPRequestHandler):
                 event({"choices": [{"delta": {"content": piece}}]})
             if text == "cut":
                 return
-            time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags", "five", "tools") else 2.5)
+            time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags", "five", "tools", "table", "grid") else 2.5)
         event({"type": "message_stop"} if anthropic else "[DONE]")
 
 
