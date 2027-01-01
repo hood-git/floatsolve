@@ -12,6 +12,34 @@ body { font: 16px/1.54 sans-serif; overflow-wrap: anywhere; }
 .heading { font-size: 1.08em; }
 code, pre { background: #f2f4f7; font: .89em/1.55 monospace; white-space: pre-wrap; }
 pre { padding: .5em; border-radius: .35em; }
+code { border-radius: 5px; padding: 1px 4px; color: #293549; }
+.code-card {
+    margin: .85em 0; border: 1px solid #e6e7ea; border-radius: 16px;
+    overflow: hidden; background: #f4f5f7; white-space: normal;
+}
+.code-head {
+    display: flex; align-items: center; justify-content: space-between; padding-left: 14px;
+    font-size: 13px; font-weight: 600; color: #283446; user-select: none;
+}
+.code-head span::before { content: '</>'; margin-right: 8px; font: bold 13px monospace; }
+.code-head button {
+    border: 0; padding: 0 14px; min-height: 42px; font: 13px sans-serif; color: #485569;
+    background: transparent; display: flex; align-items: center; gap: 7px;
+}
+.code-head button::before {
+    content: ''; display: inline-block; width: 9px; height: 10px; border: 1.4px solid;
+    border-radius: 2px; box-shadow: -3px -3px #f4f5f7, -4px -4px 0 0 currentColor;
+}
+.code-card pre {
+    background: transparent; margin: 0; padding: 4px 14px 15px; white-space: pre;
+    overflow-x: auto; overflow-wrap: normal; tab-size: 4; font: 14px/1.6 monospace;
+}
+.token.comment, .token.prolog { color: #657280; font-style: italic; }
+.token.keyword, .token.function, .token.class-name, .token.builtin { color: #6634c9; }
+.token.number, .token.boolean, .token.constant { color: #be480e; }
+.token.string, .token.char, .token.attr-value, .token.regex { color: #167040; }
+.token.operator, .token.tag, .token.property, .token.directive { color: #ae2664; }
+.token.variable, .token.attr-name, .token.decorator { color: #145aab; }
 .table-scroll {
     max-width: 100%; overflow-x: auto; margin: .85em 0;
     border: 1px solid #dce2ea; border-radius: 10px; white-space: normal;
@@ -22,7 +50,7 @@ th { font-weight: 600; color: #33435d; background: #edf2f9; word-break: keep-all
 td { border-top: 1px solid #e0e5ec; }
 td + td, th + th { border-left: 1px solid #e0e5ec; }
 tbody tr:nth-child(even) { background: #f8fafd; }
-td code, th code { color: #28486e; font-size: .9em; white-space: pre-wrap; }
+td code, th code { padding: 0; color: #28486e; font-size: .9em; white-space: pre-wrap; }
 .diagram { margin: .6em 0; white-space: normal; }
 .diagram img { display: block; margin: 0 auto; width: auto; height: auto; max-width: 100%; max-height: 540px; }
 .formula { display: block; margin: .65em 0; text-align: center; padding: .15em 0; }
@@ -34,6 +62,8 @@ td code, th code { color: #28486e; font-size: .9em; white-space: pre-wrap; }
 .fallback { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 <script src="katex.min.js"></script>
+<script src="prism.min.js" data-manual></script>
+<script src="code.js"></script>
 <script src="answer.js"></script>
 </head>
 <body><div id="answer"></div></body>

@@ -179,6 +179,7 @@ final class ChatStore extends SQLiteOpenHelper {
                 cfg.systemPrompt = AppConfig.CORE_PROMPT + "。\n" + cfg.systemPrompt;
             }
             cfg.systemPrompt += "\n数学公式用 LaTeX，行内用 \\(…\\)，独立公式用 \\[…\\]，不要把公式放在代码块中。";
+            cfg.systemPrompt += "\n独立的代码示例即使只有一行也用标明语言的 Markdown 围栏代码块。正文和表格中的简短标识符使用行内代码。";
             Exchange current = new Exchange(question, "", "");
             turns.add(current);
             refresh();

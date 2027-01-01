@@ -1,11 +1,14 @@
 package com.mcode.floatsolve;
 
 import android.annotation.SuppressLint;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.view.View;
+import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -20,11 +23,13 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.regex.Pattern;
 
-/** Ordinary messages stay native. Tables, TeX and SVG share the offline renderer. */
+/** Ordinary messages stay native. Code, tables, TeX and SVG share the offline renderer. */
 final class AnswerView extends FrameLayout {
     private static final Pattern RICH = Pattern.compile(
-            "```(?:svg|SVG)\\s|<svg(?=[\\s/>]|$)|\\\\(?:\\[|\\(|begin\\{)|\\$\\$|\\$[^\\s$\\n][^$\\n]*\\$");
+            "`|<svg(?=[\\s/>]|$)|\\\\(?:\\[|\\(|begin\\{)|\\$\\$|\\$[^\\s$\\n][^$\\n]*\\$");
     private static final Pattern TABLE = Pattern.compile("(?m)^[ \\t]*(?:\\||:?-+:?[ \\t]*\\|)");
+    private static final Pattern STATEMENT = Pattern.compile(
+            "(?m)^[ \\t]*(?:[\\w$.:>~-]+[ \\t]*\\(.*\\)|(?:\\w+[ \\t]+)?[\\w$.]+[ \\t]*=[^=].*|return[ \\t]+.+);[ \\t]*$");
     private static final String ORIGIN = "https://appassets.androidplatform.net/";
     private final TextView plain;
     private WebView browser;
@@ -47,7 +52,8 @@ final class AnswerView extends FrameLayout {
         source = text;
         streaming = partial;
         revision++;
-        if (!failed && browser == null && (RICH.matcher(text).find() || TABLE.matcher(text).find())) {
+        if (!failed && browser == null && (RICH.matcher(text).find() || TABLE.matcher(text).find()
+                || (text.indexOf(';') >= 0 && STATEMENT.matcher(text).find()))) {
             try {
                 startRenderer();
             } catch (RuntimeException | LinkageError e) {
@@ -76,6 +82,8 @@ final class AnswerView extends FrameLayout {
         settings.setBlockNetworkLoads(true);
         settings.setJavaScriptEnabled(true);
         settings.setTextZoom(Math.round(100 * getResources().getConfiguration().fontScale));
+        // Only the bundled page runs scripts. This bridge can write a snippet, never read the clipboard.
+        browser.addJavascriptInterface(new CodeClipboard(getContext()), "CodeClipboard");
         browser.setBackgroundColor(Color.TRANSPARENT);
         browser.setVerticalScrollBarEnabled(false);
         browser.setHorizontalScrollBarEnabled(false);
@@ -111,11 +119,29 @@ final class AnswerView extends FrameLayout {
         browser.loadUrl(ORIGIN + "answer.html");
     }
 
+    private static final class CodeClipboard {
+        private final ClipboardManager clipboard;
+
+        CodeClipboard(Context context) {
+            clipboard = context.getSystemService(ClipboardManager.class);
+        }
+
+        @JavascriptInterface public boolean copy(String text) {
+            if (text == null || text.isEmpty() || text.length() > 256 * 1024) return false;
+            try {
+                clipboard.setPrimaryClip(ClipData.newPlainText("代码", text));
+                return true;
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+    }
+
     // Never pass a URL to the network, a file provider, or JavaScript supplied by the model.
     private static WebResourceResponse asset(AssetManager assets, Uri uri) {
         String path = uri.getPath();
         if (path != null && path.startsWith("/") && (ORIGIN + path.substring(1)).equals(uri.toString())
-                && path.matches("/(answer\\.html|answer\\.js|katex\\.min\\.(js|css)|fonts/KaTeX_[A-Za-z0-9-]+\\.woff2)")) {
+                && path.matches("/(answer\\.html|answer\\.js|code\\.js|prism\\.min\\.js|katex\\.min\\.(js|css)|fonts/KaTeX_[A-Za-z0-9-]+\\.woff2)")) {
             String type = path.endsWith(".html") ? "text/html" : path.endsWith(".js") ? "application/javascript"
                     : path.endsWith(".css") ? "text/css" : "font/woff2";
             try {

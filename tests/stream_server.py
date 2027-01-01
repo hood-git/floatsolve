@@ -77,6 +77,18 @@ class Demo(BaseHTTPRequestHandler):
             pieces = ["半径为 2 厘米，", "面积为 " + r"\(4\pi\)" + " 平方厘米。"]
         if text == "tags":
             pieces = ["<thi", "nk>示例进度", "，检查单位。</th", "ink>完成。"]
+        if text == "code":
+            pieces = [
+                "将 `LED_PIN` 设为输出模式，使用下面这条语句。\n\n",
+                "`pinMode(LED_PIN, OUTPUT);`\n\n",
+                "下面的 C 代码会打印变量 `a` 的值。\n\n```c\nint a",
+                ' = 10;\nprintf("a = %d\\n", a);\n',
+                "```\n\n| 模式 | 含义 |\n| --- | --- |\n| `INPUT` | 读取电平 |\n| `OUTPUT` | 输出电平 |"
+            ]
+        if text == "python":
+            pieces = ["```python\n", "def describe(pin):\n", "    # 保留缩进\n",
+                      '    print("Current pin configuration and selected mode for the connected LED:", pin)\n',
+                      "```\n\n输出示例\n\n```text\nLED_PIN\n```"]
         if text == "table":
             pieces = [
                 "在 ESP32（Arduino 编程框架）中，引脚模式通过 `pinMode(引脚, 模式);` 设置。常见模式如下。\n\n",
@@ -138,7 +150,7 @@ class Demo(BaseHTTPRequestHandler):
                 event({"choices": [{"delta": {"content": piece}}]})
             if text == "cut":
                 return
-            time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags", "five", "tools", "table", "grid") else 2.5)
+            time.sleep(0.7 if text in ("math", "wide", "svg", "diagram", "badsvg", "steps", "tags", "five", "tools", "table", "grid", "code", "python") else 2.5)
         event({"type": "message_stop"} if anthropic else "[DONE]")
 
 

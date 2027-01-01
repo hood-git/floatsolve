@@ -35,6 +35,14 @@
   <img src="docs/steps.png" alt="连续思考与工具调用（模拟回复）" width="30%">
 </p>
 
+## 代码显示
+
+悬浮窗和历史对话都支持带语言标签的 Markdown 代码块，长行可以横向滑动。点「复制代码」只复制这一段源码，保留换行和缩进。「复制回答」仍然复制完整回答。
+
+常见的完整语句（如 `pinMode(LED_PIN, OUTPUT);`）也可单独显示。短标识符和表格中的代码保持行内排版。未标明语言时会尝试识别常见语法。无法识别、不支持的语言或过长的代码块以等宽纯文本显示。高亮使用随应用打包的 PrismJS 1.30.0，在本机完成。
+
+[查看 Arduino 与 C 代码示例](docs/code.png) · [PrismJS 许可](assets/math/prism.LICENSE)
+
 ## Markdown 表格
 
 悬浮窗和历史对话会把包含表头与分隔行的 Markdown 表格排成行列。文字自动换行，超过屏幕宽度时在表格内左右滑动即可查看其余列。表格中的代码、加粗和公式可一起显示。点「复制回答」保留原始 Markdown。代码块中的表格示例保持原样。
@@ -65,8 +73,8 @@
 
 - 配置 `ANDROID_HOME` 和 `JAVA_HOME`，也可使用脚本自动识别的标准安装路径。
 - 在本地设置 `FLOATSOLVE_KEYSTORE`（密钥库路径）、`FLOATSOLVE_STORE_PASS` 和可选的 `FLOATSOLVE_KEY_PASS`，密钥别名为 `floatsolve`。覆盖安装必须沿用原签名。请在仓库外备份密钥，不要提交凭据。
-- 运行 `./build-apk.ps1`，产物位于 `dist/`。如需指定版本，可运行 `./build-apk.ps1 -VersionName 1.2.5 -VersionCode 8`。版本名称和版本号必须同时递增。
-- 发布时将对应源代码推送到 GitHub，用形如 `v1.2.5` 的标签创建正式 Release，并上传对应的 `floatsolve-1.2.5.apk`。仅推送代码或发布预览版不会触发更新。
+- 运行 `./build-apk.ps1`，产物位于 `dist/`。如需指定版本，可运行 `./build-apk.ps1 -VersionName 1.2.6 -VersionCode 9`。版本名称和版本号必须同时递增。
+- 发布时将对应源代码推送到 GitHub，用形如 `v1.2.6` 的标签创建正式 Release，并上传对应的 `floatsolve-1.2.6.apk`。仅推送代码或发布预览版不会触发更新。
 
 更新程序会比对下载大小、GitHub 提供的 SHA-256（如有）、包名、签名、版本名和版本号。自行构建并分发的版本应使用自己的签名和更新仓库。
 
@@ -82,3 +90,4 @@
 6. 发送 `svg` 检查中文居中显示，发送 `badsvg` 检查损坏的 SVG 保留源码和后续文字。运行 `node tests/svg.test.js` 验证代码块和原始图像识别。
 7. 发送 `five` 检查五段带 Markdown 的思考只出现一行。发送 `tools` 检查两次模拟调用分隔出三条思考行，重启后确认历史中的顺序一致。
 8. 发送 `table` 检查四列中文表格、长文本和分段到达的表头。发送 `grid` 检查对齐、代码中的竖线、公式、宽表横向滚动和代码块。运行 `node tests/table.test.js` 验证表格解析。
+9. 发送 `code` 检查单行 Arduino 语句、多行 C 代码和表格内的标识符。发送 `python` 检查流式高亮、缩进和长行滑动。分别点「复制代码」并粘贴，核对每段源码。运行 `node tests/code.test.js` 验证语言识别和代码块解析。

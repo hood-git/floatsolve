@@ -128,8 +128,15 @@ function tokenize(source, streaming) {
         const value = environment ? source.slice(match.index, after) : source.slice(start.lastIndex, until);
         if (open === '$' && (!value || /[\r\n]|\s$/.test(value) || source[after] === '$')) continue;
         parts.push({type:'text', value:source.slice(last, match.index)});
-        const diagram = blockCode ? svgFence(open.slice(3).trim(), value, streaming && close < 0) : null;
-        parts.push(diagram || {type:code ? (blockCode ? 'pre' : 'code') : (display ? 'block' : 'inline'), value});
+        if (blockCode) {
+            const language = open.slice(3).trim();
+            const partial = streaming && close < 0;
+            // Ignore a closing fence split over packets. Only remove the Markdown line break.
+            const body = partial ? value.replace(/\n[ \t]*`{1,2}$/, '') : value.replace(/\n$/, '');
+            parts.push(svgFence(language, body, partial) || {type:'pre', value:body, language});
+        } else {
+            parts.push({type:code ? 'code' : (display ? 'block' : 'inline'), value});
+        }
         last = start.lastIndex = after;
     }
     parts.push({type:'text', value:source.slice(last)});
@@ -252,13 +259,13 @@ function renderAnswer(source, streaming) {
     const next = [];
     const root = document.getElementById('answer');
     const fragment = document.createDocumentFragment();
-    const offsets = Array.from(root.querySelectorAll('.table-scroll'), el => el.scrollLeft);
+    const offsets = Array.from(root.querySelectorAll('.table-scroll,.code-card pre'), el => el.scrollLeft);
     const parts = tokenize(source.replace(/\r\n?/g, '\n'), streaming);
-    renderParts(withTables(parts, streaming), fragment, next);
+    renderParts(CodeCards.prepare(withTables(parts, streaming)), fragment, next);
     rendered = next;
     root.textContent = '';
     root.appendChild(fragment);
-    root.querySelectorAll('.table-scroll').forEach((el, i) => {
+    root.querySelectorAll('.table-scroll,.code-card pre').forEach((el, i) => {
         if (offsets[i]) el.scrollLeft = offsets[i];
     });
     fitMath();
@@ -299,12 +306,12 @@ function renderParts(parts, fragment, next, inCell = false) {
         }
         if (part.type === 'text') {
             let text = part.value;
-            if (i && ['block', 'svg', 'table'].includes(parts[i - 1].type)) text = text.replace(/^\s*\n/, '');
-            if (i + 1 < parts.length && ['block', 'svg', 'table'].includes(parts[i + 1].type)) text = text.replace(/\n\s*$/, '');
+            if (i && ['block', 'svg', 'table', 'pre'].includes(parts[i - 1].type)) text = text.replace(/^\s*\n/, '');
+            if (i + 1 < parts.length && ['block', 'svg', 'table', 'pre'].includes(parts[i + 1].type)) text = text.replace(/\n\s*$/, '');
             addText(text);
             continue;
         }
-        if (part.type === 'code' || part.type === 'pre' || part.type === 'pending') {
+        if (part.type === 'code' || part.type === 'pending') {
             const node = document.createElement(part.type === 'pending' ? 'span' : part.type);
             if (inCell && part.type === 'code') {
                 // Prefer wrapping long identifiers at underscores without changing copied text.
@@ -324,14 +331,15 @@ function renderParts(parts, fragment, next, inCell = false) {
         }
         const display = part.type === 'block';
         const previous = rendered[next.length];
-        if (previous && previous.type === part.type && previous.value === part.value) {
+        if (previous && previous.type === part.type && previous.value === part.value &&
+                previous.language === part.language) {
             next.push(previous);
             fragment.appendChild(previous.node);
             continue;
         }
-        if (part.type === 'svg') {
-            const node = svgPreview(part.value);
-            next.push({type:part.type, value:part.value, node});
+        if (part.type === 'pre' || part.type === 'svg') {
+            const node = part.type === 'pre' ? CodeCards.build(part) : svgPreview(part.value);
+            next.push({type:part.type, value:part.value, language:part.language, node});
             fragment.appendChild(node);
             continue;
         }

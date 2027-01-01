@@ -1,0 +1,33 @@
+const assert = require('node:assert/strict');
+const {tokenize, withTables} = require('../assets/math/answer.js');
+const cards = require('../assets/math/code.js');
+const prism = require('../assets/math/prism.min.js');
+const parts = (str, live = false) => cards.prepare(withTables(tokenize(str, live), live));
+const blocks = (str, live) => parts(str, live).filter(p => p.type === 'pre');
+const inline = s => '`' + s + '`';
+const fence = '```';
+const pin = 'pinMode(LED_PIN, OUTPUT);';
+assert.equal(blocks('设置 ' + inline(pin) + '，完成。')[0].value, pin);
+assert.equal(blocks('说明\n' + pin)[0].value, pin);
+assert.equal(blocks(inline('pinMode(引脚, 模式);')).length, 1);
+assert.equal(cards.language('', pin), 'arduino');
+assert.equal(blocks('这是 ' + inline('OUTPUT') + ' 模式').length, 0);
+assert.equal(blocks('在 ' + inline('pinMode()') + ' 中').length, 0);
+const t = parts('| 调用 | 模式 |\n| --- | --- |\n| ' + inline(pin) + ' | `OUTPUT` |');
+assert.equal(t.length, 1);
+assert.equal(t[0].type, 'table');
+assert.equal(t[0].rows[1][0].find(p => p.type === 'code').value, pin);
+const source = 'int a = 10;\n    printf("a = %d\\n", a);';
+const c = fence + 'c\n' + source + '\n' + fence;
+assert.deepEqual(blocks(c), [{type:'pre', language:'c', value:source}]);
+assert.equal(blocks(c.slice(0,-1), true)[0].value, source);
+assert.equal(blocks(c + '\n\n' + c).length, 2);
+assert.equal(cards.language('C++', ''), 'cpp');
+assert.equal(cards.language('py', ''), 'python');
+assert.equal(cards.language('text', pin), 'text');
+assert.equal(blocks(fence+'svg\n<svg/>\n'+fence).length, 0);
+assert.equal(blocks(fence+'html\n<script>1</script>\n'+fence)[0].value, '<script>1</script>');
+for (const [lang, code] of [['c', source], ['arduino', pin], ['python', 'print("hi")']]) {
+    assert.ok(prism.tokenize(code, prism.languages[lang]).some(t => t.type === 'function' || t.type === 'string'));
+}
+console.log('Code card tests passed');
